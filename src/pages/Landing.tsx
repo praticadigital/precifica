@@ -222,11 +222,20 @@ export default function Landing() {
               initial={{ opacity: 0, y: 30 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.8, type: "spring" }}
-              className="text-4xl md:text-7xl lg:text-8xl font-black tracking-tight text-slate-900 leading-[1] mb-6"
+              className="text-4xl md:text-7xl lg:text-8xl font-black tracking-tight text-slate-900 leading-[1] mb-8"
             >
               Assuma o controle total <br className="hidden md:block" />
               <span className="bg-gradient-to-r from-primary via-emerald-500 to-teal-400 bg-clip-text text-transparent">do lucro da sua empresa</span>
             </motion.h1>
+
+            <motion.p 
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.3, duration: 0.8 }}
+              className="text-xl md:text-2xl text-slate-500 max-w-4xl mx-auto font-medium leading-relaxed"
+            >
+              O Precifica é o braço direito do pequeno e médio empreendedor, eliminando a "bagunça" financeira e trazendo clareza real sobre lucros e impostos.
+            </motion.p>
           </div>
 
           {/* Section 2: Split-Screen Content (Solutions & Preview) */}
@@ -271,15 +280,6 @@ export default function Landing() {
 
             {/* Right Col: The Value (Solutions & CTAs) */}
             <div className="order-1 lg:order-2 text-left">
-              <motion.p 
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: 0.2 }}
-                className="text-xl md:text-2xl text-slate-500 mb-10 font-medium leading-relaxed"
-              >
-                O Precifica é o braço direito do pequeno e médio empreendedor, eliminando a "bagunça" financeira e trazendo clareza real sobre lucros e impostos.
-              </motion.p>
-
               {/* Solutions List */}
               <div className="space-y-6 mb-12">
                 {[

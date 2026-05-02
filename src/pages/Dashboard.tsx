@@ -4,6 +4,8 @@ import { seedDatabase } from "@/lib/seedData";
 import { toast } from "sonner";
 import { brl, num, dateBR } from "@/lib/format";
 import PageHeader from "@/components/PageHeader";
+import PageTutorial from "@/components/PageTutorial";
+import HelpTooltip from "@/components/HelpTooltip";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useState, useMemo, useEffect } from "react";
@@ -17,7 +19,7 @@ import {
 import { ptBR } from "date-fns/locale";
 import { 
   TrendingUp, TrendingDown, AlertTriangle, Factory, ShoppingCart,
-  Target, ArrowUpRight, Users, Download 
+  Target, ArrowUpRight, Users, Download, Receipt, Activity, RefreshCw
 } from "lucide-react";
 import {
   Select,
@@ -28,10 +30,11 @@ import {
 } from "@/components/ui/select";
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis,
-  Tooltip, CartesianGrid, Cell
+  Tooltip, CartesianGrid, Cell, PieChart, Pie, Legend
 } from "recharts";
+import { motion } from "framer-motion";
 
-import { generatePDF } from "@/lib/reports";
+import { generatePDF, generateMultiSectionPDF } from "@/lib/reports";
 
 export default function Dashboard() {
   const vendas = useLiveQuery(() => db.vendas.toArray(), []);
@@ -45,6 +48,7 @@ export default function Dashboard() {
   const [viewMode, setViewMode] = useState<string>("mes");
   const [selectedMonthIdx, setSelectedMonthIdx] = useState(new Date().getMonth());
   const [selectedOperation, setSelectedOperation] = useState<string>("todas");
+  const [selectedSource, setSelectedSource] = useState<"todas" | "interno" | "ifood">("todas");
 
   // Anos, meses e semanas que TEM dados reais
   const anosComDados = useMemo(() => {
@@ -57,6 +61,7 @@ export default function Dashboard() {
 
 
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+  const [isSeeding, setIsSeeding] = useState(false);
 
   // Trigger seeding for Demo Mode
   useEffect(() => {
@@ -64,6 +69,7 @@ export default function Dashboard() {
     if (params.get("seed") === "true") {
       const runSeed = async () => {
         try {
+          setIsSeeding(true);
           toast.loading("Populando demonstração...", { id: "seed-demo" });
           await seedDatabase();
           toast.success("Sistema pronto para demonstração!", { id: "seed-demo" });
@@ -74,6 +80,8 @@ export default function Dashboard() {
         } catch (error) {
           console.error("Erro ao popular demo:", error);
           toast.error("Erro ao carregar dados da demonstração.", { id: "seed-demo" });
+        } finally {
+          setIsSeeding(false);
         }
       };
       runSeed();
@@ -115,6 +123,9 @@ export default function Dashboard() {
       );
       if (selectedOperation !== "todas") {
         vendasFiltradas = vendasFiltradas.filter(v => String(v.operacaoId) === selectedOperation);
+      }
+      if (selectedSource !== "todas") {
+        vendasFiltradas = vendasFiltradas.filter(v => v.origem === selectedSource);
       }
 
       if (viewMode === "semana") {
@@ -178,7 +189,7 @@ export default function Dashboard() {
       console.error(e);
       return [];
     }
-  }, [viewMode, selectedYear, selectedMonthIdx, selectedOperation, vendas, anosComDados, mesesComDados]);
+  }, [viewMode, selectedYear, selectedMonthIdx, selectedOperation, selectedSource, vendas, anosComDados, mesesComDados]);
 
   // Helper para calcular o intervalo do período selecionado
   const calcPeriod = () => {
@@ -228,6 +239,9 @@ export default function Dashboard() {
     if (selectedOperation !== "todas") {
       vPeriodo = vPeriodo.filter((v) => String(v.operacaoId) === selectedOperation);
     }
+    if (selectedSource !== "todas") {
+      vPeriodo = vPeriodo.filter((v) => v.origem === selectedSource);
+    }
     const sellers = perfis.filter(p => p.role === "vendedor" || p.role === "admin");
 
     return sellers.map(s => {
@@ -240,7 +254,7 @@ export default function Dashboard() {
       };
     }).filter(r => r.vendasCount > 0 || r.faturamento > 0)
       .sort((a, b) => b.faturamento - a.faturamento);
-  }, [vendas, perfis, viewMode, selectedYear, selectedMonthIdx, selectedOperation]);
+  }, [vendas, perfis, viewMode, selectedYear, selectedMonthIdx, selectedOperation, selectedSource]);
 
   const rankingOperadores = useMemo(() => {
     if (!producoes || !perfis) return [];
@@ -271,13 +285,15 @@ export default function Dashboard() {
   const vendasParaReceita = vendas.filter((v) => 
     v.statusPagamento !== "pendente" &&
     (v.dataPagamento || v.data) >= periodStart && (v.dataPagamento || v.data) <= periodEnd &&
-    (selectedOperation === "todas" || String(v.operacaoId) === selectedOperation)
+    (selectedOperation === "todas" || String(v.operacaoId) === selectedOperation) &&
+    (selectedSource === "todas" || v.origem === selectedSource)
   );
 
   // CUSTOS E TOP PRODUTOS: Regime de Competência (O que saiu da loja no período independentemente de pagar)
   const vendasParaCustos = vendas.filter((v) => 
     v.data >= periodStart && v.data <= periodEnd &&
-    (selectedOperation === "todas" || String(v.operacaoId) === selectedOperation)
+    (selectedOperation === "todas" || String(v.operacaoId) === selectedOperation) &&
+    (selectedSource === "todas" || v.origem === selectedSource)
   );
 
   const totalEmAbertoGlobal = vendas.filter(v => v.statusPagamento === "pendente").reduce((s, v) => s + v.total, 0);
@@ -318,24 +334,60 @@ export default function Dashboard() {
   }).sort((a, b) => b.totalComprado - a.totalComprado).slice(0, 4);
 
 
+  const qtdVendasFeitas = vendasParaReceita.length;
+  const ticketMedio = qtdVendasFeitas > 0 ? receitaPeriodo / qtdVendasFeitas : 0;
+  const margemLucro = receitaPeriodo > 0 ? (lucroLiquido / receitaPeriodo) * 100 : 0;
+  const markupMedio = custoPeriodo > 0 ? receitaPeriodo / custoPeriodo : 0;
+
   const exportarResumo = async () => {
     if (!vendas) return;
-    
-    const rows = topProdutos.map((p, i) => [
-      `${i + 1}º`,
-      p.nome,
-      brl(p.totalVenda)
-    ]);
 
-    await generatePDF({
-      title: "Resumo de Desempenho",
-      subtitle: `Dashboard - Dados de movimentação de vendas e faturamento`,
-      filename: `resumo-precifica-${new Date().toISOString().split('T')[0]}`,
-      columns: ["Pos", "Produto", "Faturamento"],
-      data: rows
+    const sections = [
+      {
+        title: "Resumo Financeiro",
+        columns: ["Indicador", "Valor"],
+        data: [
+          ["Receita Bruta (Vendas)", brl(receitaPeriodo)],
+          ["Custo de Produção / Revenda", brl(custoPeriodo)],
+          ["Avarias / Perdas", brl(custoAvarias)],
+          ["Despesas Operacionais", brl(custoDespesas)],
+          ["Lucro Líquido", brl(lucroLiquido)]
+        ]
+      },
+      {
+        title: "Indicadores de Desempenho (KPIs)",
+        columns: ["KPI", "Valor"],
+        data: [
+          ["Ticket Médio", brl(ticketMedio)],
+          ["Margem de Lucro", margemLucro.toFixed(2) + "%"],
+          ["Markup Médio", markupMedio.toFixed(2) + "x"],
+          ["Quantidade de Vendas", qtdVendasFeitas.toString()]
+        ]
+      },
+      {
+        title: "Produtos Mais Vendidos (Top 15)",
+        columns: ["Pos", "Produto", "Faturamento"],
+        data: topProdutos.slice(0, 15).map((p, i) => [`${i + 1}º`, p.nome, brl(p.totalVenda)])
+      },
+      {
+        title: "Melhores Clientes (Top 15)",
+        columns: ["Pos", "Cliente", "Total Comprado"],
+        data: topClientes.slice(0, 15).map((c, i) => [`${i + 1}º`, c.nome, brl(c.totalComprado)])
+      },
+      {
+        title: "Formas de Recebimento",
+        columns: ["Método", "Total"],
+        data: pagamentosChartData.map(p => [p.name, brl(p.value)])
+      }
+    ];
+
+    await generateMultiSectionPDF({
+      title: "Relatório Detalhado de Desempenho",
+      subtitle: `Período: ${dateBR(periodStart)} a ${dateBR(periodEnd)}`,
+      filename: `relatorio-desempenho-${new Date().toISOString().split('T')[0]}`,
+      sections
     });
   };
-
 
   const cards = [
     { label: "Faturamento", value: brl(receitaPeriodo), icon: ShoppingCart, color: "bg-primary-soft text-primary" },
@@ -345,14 +397,83 @@ export default function Dashboard() {
     { label: "Resultado Líquido", value: brl(lucroLiquido), icon: lucroLiquido >= 0 ? TrendingUp : TrendingDown, color: lucroLiquido >= 0 ? "bg-green-100 text-green-600" : "bg-red-100 text-red-600" },
   ];
 
+  const kpiCards = [
+    { 
+      label: "Ticket Médio", 
+      value: brl(ticketMedio), 
+      icon: Receipt, 
+      color: "bg-blue-100 text-blue-600",
+      info: "Valor médio que cada cliente gasta por pedido."
+    },
+    { 
+      label: "Margem de Lucro", 
+      value: margemLucro.toFixed(2) + "%", 
+      icon: Activity, 
+      color: "bg-emerald-100 text-emerald-600",
+      info: "A porcentagem de cada real vendido que sobra após pagar os custos."
+    },
+    { 
+      label: "Markup Médio", 
+      value: markupMedio.toFixed(2) + "x", 
+      icon: Target, 
+      color: "bg-purple-100 text-purple-600",
+      info: "Multiplicador aplicado sobre o custo para chegar ao preço de venda."
+    }
+  ];
+
+  // Gráficos de Pizza
+  const despesasChartData = [
+    { name: "Produção", value: custoPeriodo },
+    { name: "Avarias", value: custoAvarias },
+    { name: "Operacional", value: custoDespesas }
+  ].filter(d => d.value > 0);
+  const despesasColors = ["#3b82f6", "#ef4444", "#f97316"];
+
+  const pagamentosChartData = Object.entries(
+    vendasParaReceita.reduce((acc, v) => {
+      let p = v.formaPagamento || "Dinheiro";
+      if (v.statusPagamento === "pendente") p = "A Receber";
+      acc[p] = (acc[p] || 0) + (v.total || 0);
+      return acc;
+    }, {} as Record<string, number>)
+  ).map(([name, value]) => ({ name, value })).filter(d => d.value > 0).sort((a,b) => b.value - a.value);
+  const pagamentosColors = ["#10b981", "#3b82f6", "#f59e0b", "#6366f1", "#8b5cf6", "#ec4899", "#ef4444"];
+
   return (
     <div className="space-y-8">
+      {isSeeding && (
+        <div className="fixed inset-0 z-[100] bg-background/90 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center animate-in fade-in duration-500">
+          <div className="relative mb-8">
+            <div className="h-24 w-24 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
+            <Activity className="absolute inset-0 m-auto h-10 w-10 text-primary animate-pulse" />
+          </div>
+          <h2 className="text-3xl font-black tracking-tight mb-2">Populando Demonstração</h2>
+          <p className="text-muted-foreground max-w-sm mb-6">
+            Por favor, aguarde alguns instantes enquanto preparamos os dados para sua simulação. Isso leva apenas alguns segundos.
+          </p>
+          <div className="flex items-center gap-2 px-4 py-2 bg-primary/10 rounded-full text-primary font-bold text-xs uppercase tracking-widest animate-pulse">
+            <RefreshCw className="h-3 w-3 animate-spin" />
+            Configurando cenário de negócio...
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <PageHeader 
           title="Painel de Controle" 
           description="Gestão integrada de precificação, produção e vendas"
           actions={
             <div className="flex flex-wrap items-center gap-2 mt-2 sm:mt-0 w-full sm:w-auto">
+              <PageTutorial 
+                 title="Painel de Controle"
+                 description="O painel centraliza todas as informações do seu negócio, cruzando vendas, custos de produção e despesas para calcular o lucro real."
+                 sections={[
+                   { title: "Faturamento e Lucro Líquido", description: "O Faturamento soma o valor total de todas as vendas do período. O Resultado Líquido é o valor real que sobrou após abater custos de produção, despesas e avarias." },
+                   { title: "Filtros de Período", description: "No topo, você pode alterar a visão para dias da semana, dia a dia do mês, ou comparativos anuais. Os cards se atualizam automaticamente para refletir o período." },
+                   { title: "Vendas vs Produção", description: "Na aba Vendas, acompanhe o Ranking de produtos mais vendidos. Na Produção, veja o que mais exigiu fabricação interna." },
+                   { title: "Estoque Inteligente", description: "Cruza o consumo das vendas com os insumos estocados, para prever o que precisa ser comprado em breve." }
+                 ]}
+              />
               <Select value={viewMode} onValueChange={setViewMode}>
                 <SelectTrigger className="w-full sm:w-[180px] h-10 font-bold bg-card border-border shadow-sm">
                   <SelectValue placeholder="Modo de Visualização" />
@@ -415,47 +536,156 @@ export default function Dashboard() {
             </SelectContent>
           </Select>
         )}
+
+        <Select value={selectedSource} onValueChange={(v: any) => setSelectedSource(v)}>
+          <SelectTrigger className="w-full sm:w-[150px] bg-card border-border shadow-sm">
+            <SelectValue placeholder="Origem" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="todas">Todas Origens</SelectItem>
+            <SelectItem value="interno">Vendas Diretas</SelectItem>
+            <SelectItem value="ifood">iFood</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
 
-      <Tabs defaultValue="geral" className="w-full mt-2">
-        <TabsList className="grid grid-cols-3 w-full bg-muted/60 p-1 h-11 sm:h-12 rounded-xl mb-4 shadow-sm border border-border/40">
-          <TabsTrigger value="geral" className="text-[11px] sm:text-sm h-full rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm font-semibold transition-all">Visão Geral</TabsTrigger>
-          <TabsTrigger value="vendas" className="text-[11px] sm:text-sm h-full rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm font-semibold transition-all">Vendas</TabsTrigger>
-          <TabsTrigger value="operacoes" className="text-[11px] sm:text-sm h-full rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm font-semibold transition-all">Produção</TabsTrigger>
-        </TabsList>
+      {(() => {
+        const userStr = localStorage.getItem("precifica_user");
+        const user = userStr ? JSON.parse(userStr) : null;
+        const isDemo = localStorage.getItem("precifica_demo_active") === "true";
 
-        <TabsContent value="geral" className="space-y-6 mt-0 outline-none">
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
-            {cards.map((c) => (
-              <Card key={c.label} className="p-3 sm:p-6 border-none shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] flex flex-col justify-between rounded-2xl w-full max-w-full overflow-hidden">
-                <div>
-                   <div className={`p-2 rounded-xl inline-flex mb-2 sm:mb-3 ${c.color}`}>
-                     <c.icon className="h-4 w-4 sm:h-5 sm:w-5" />
-                   </div>
-                   <p className="text-lg sm:text-2xl font-black mb-1 truncate" title={c.value}>{c.value}</p>
-                </div>
-                <span className="text-[9px] sm:text-[10px] text-muted-foreground font-bold uppercase tracking-wider truncate block w-full">{c.label}</span>
-              </Card>
-            ))}
-          </div>
+        // No modo demo, libera TUDO. Caso contrário, usa as permissões do usuário.
+        const perms = isDemo 
+          ? ["dash_geral", "dash_vendas", "dash_operacoes", "dash_estoque"] 
+          : (user?.modulos_acesso || []);
+        
+        const hasGeral = perms.includes("dash_geral");
+        const hasVendas = perms.includes("dash_vendas");
+        const hasOperacoes = perms.includes("dash_operacoes");
+        const hasEstoque = perms.includes("dash_estoque");
 
-          {totalEmAbertoGlobal > 0 && (
-            <Card className="bg-orange-50 border border-orange-200 p-4 rounded-xl flex flex-col sm:flex-row items-center justify-between text-orange-800 shadow-sm gap-4">
-              <div className="flex items-center gap-3">
-                 <div className="p-2 bg-orange-100 rounded-full flex-shrink-0">
-                   <Target className="h-5 w-5 text-orange-600" />
-                 </div>
-                 <div>
-                   <p className="font-bold text-sm sm:text-base text-center sm:text-left">Atenção ao Caixa (A Receber)</p>
-                   <p className="text-[10px] sm:text-xs text-center sm:text-left">Valores vendidos a prazo pendentes de recebimento.</p>
-                 </div>
+        const cards = [
+          { label: "Faturamento", value: brl(receitaPeriodo), icon: ShoppingCart, color: "bg-primary-soft text-primary", visible: hasVendas },
+          { label: "Custo Produção", value: brl(custoPeriodo), icon: Factory, color: "bg-secondary text-muted-foreground", visible: hasOperacoes },
+          { label: "Avarias", value: brl(custoAvarias), icon: AlertTriangle, color: "bg-orange-100 text-orange-600", visible: hasOperacoes || hasEstoque },
+          { label: "Despesas Ops.", value: brl(custoDespesas), icon: TrendingDown, color: "bg-destructive/10 text-destructive", visible: true },
+          { label: "Resultado Líquido", value: brl(lucroLiquido), icon: lucroLiquido >= 0 ? TrendingUp : TrendingDown, color: lucroLiquido >= 0 ? "bg-green-100 text-green-600" : "bg-red-100 text-red-600", visible: hasVendas && hasOperacoes },
+        ].filter(c => c.visible);
+
+        const kpiCards = [
+          { 
+            label: "Ticket Médio", 
+            value: brl(ticketMedio), 
+            icon: Receipt, 
+            color: "bg-blue-100 text-blue-600",
+            info: "Valor médio que cada cliente gasta por pedido.",
+            visible: hasVendas
+          },
+          { 
+            label: "Margem de Lucro", 
+            value: margemLucro.toFixed(2) + "%", 
+            icon: Activity, 
+            color: "bg-emerald-100 text-emerald-600",
+            info: "A porcentagem de cada real vendido que sobra após pagar os custos.",
+            visible: hasVendas && hasOperacoes
+          },
+          { 
+            label: "Markup Médio", 
+            value: markupMedio.toFixed(2) + "x", 
+            icon: Target, 
+            color: "bg-purple-100 text-purple-600",
+            info: "Multiplicador aplicado sobre o custo para chegar ao preço de venda.",
+            visible: hasVendas && hasOperacoes
+          }
+        ].filter(k => k.visible);
+
+        const firstTab = hasGeral ? "geral" : hasVendas ? "vendas" : hasOperacoes ? "operacoes" : hasEstoque ? "estoque" : "geral";
+
+        return (
+          <Tabs defaultValue={firstTab} className="w-full mt-2">
+            <TabsList className="grid grid-cols-2 sm:flex w-full bg-muted/60 p-1 h-auto min-h-[44px] sm:h-12 rounded-xl mb-4 shadow-sm border border-border/40">
+              {hasGeral && <TabsTrigger value="geral" className="flex-1 text-[10px] sm:text-sm h-10 sm:h-full rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm font-semibold transition-all">Visão Geral</TabsTrigger>}
+              {hasVendas && <TabsTrigger value="vendas" className="flex-1 text-[10px] sm:text-sm h-10 sm:h-full rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm font-semibold transition-all">Vendas</TabsTrigger>}
+              {hasOperacoes && <TabsTrigger value="operacoes" className="flex-1 text-[10px] sm:text-sm h-10 sm:h-full rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm font-semibold transition-all">Produção</TabsTrigger>}
+              {hasEstoque && <TabsTrigger value="estoque" className="flex-1 text-[10px] sm:text-sm h-10 sm:h-full rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm font-semibold transition-all">Estoque Inteligente</TabsTrigger>}
+            </TabsList>
+
+            <TabsContent value="geral" className="space-y-6 mt-0 outline-none">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+                {cards.map((c, i) => (
+                  <motion.div
+                    key={c.label}
+                    initial={{ opacity: 0, y: 20 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.4, delay: i * 0.1 }}
+                  >
+                    <Card className="p-3 sm:p-5 border-none shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] flex flex-col justify-between rounded-2xl w-full max-w-full overflow-hidden hover:shadow-md transition-all group">
+                      <div>
+                         <div className={`p-2 rounded-xl inline-flex mb-2 sm:mb-3 transition-transform group-hover:scale-110 ${c.color}`}>
+                           <c.icon className="h-4 w-4 sm:h-5 sm:w-5" />
+                         </div>
+                         <p className="text-sm sm:text-xl font-black mb-1 leading-tight break-words" title={c.value}>{c.value}</p>
+                      </div>
+                      <span className="text-[9px] sm:text-[10px] text-muted-foreground font-bold uppercase tracking-wider block w-full mt-1">{c.label}</span>
+                    </Card>
+                  </motion.div>
+                ))}
               </div>
-              <p className="font-black text-2xl text-orange-600 opacity-90">{brl(totalEmAbertoGlobal)}</p>
-            </Card>
+
+              {kpiCards.length > 0 && (
+                <div className={`grid grid-cols-1 md:grid-cols-${kpiCards.length} gap-3 sm:gap-4 mt-4`}>
+                  {kpiCards.map((k, idx) => (
+                    <motion.div
+                      key={idx}
+                      initial={{ opacity: 0, scale: 0.95 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ duration: 0.4, delay: 0.3 + (idx * 0.1) }}
+                    >
+                      <Card className="p-4 border-none shadow-sm flex items-center gap-4 hover:shadow-md transition-shadow group">
+                        <div className={`p-3 rounded-2xl transition-transform group-hover:scale-110 ${k.color}`}>
+                          <k.icon className="h-6 w-6" />
+                        </div>
+                        <div className="flex-1 overflow-hidden">
+                          <div className="flex items-center gap-1 mb-0.5">
+                             <p className="text-xs text-muted-foreground font-bold uppercase tracking-wider truncate">{k.label}</p>
+                             {k.info && <HelpTooltip content={k.info} />}
+                          </div>
+                          <p className="text-xl font-black leading-none">{k.value}</p>
+                        </div>
+                      </Card>
+                    </motion.div>
+                  ))}
+                </div>
+              )}
+
+              {totalEmAbertoGlobal > 0 && (
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.5, delay: 0.6 }}
+            >
+              <Card className="bg-orange-50 border border-orange-200 p-4 rounded-xl flex flex-col sm:flex-row items-center justify-between text-orange-800 shadow-sm gap-4 hover:shadow-md transition-all group">
+                <div className="flex items-center gap-3">
+                   <div className="p-2 bg-orange-100 rounded-full flex-shrink-0 group-hover:scale-110 transition-transform">
+                     <Target className="h-5 w-5 text-orange-600" />
+                   </div>
+                   <div>
+                     <p className="font-bold text-sm sm:text-base text-center sm:text-left">Atenção ao Caixa (A Receber)</p>
+                     <p className="text-[10px] sm:text-xs text-center sm:text-left">Valores vendidos a prazo pendentes de recebimento.</p>
+                   </div>
+                </div>
+                <p className="font-black text-2xl text-orange-600 opacity-90">{brl(totalEmAbertoGlobal)}</p>
+              </Card>
+            </motion.div>
           )}
 
-          <div className="grid lg:grid-cols-3 gap-6">
+          <motion.div 
+            initial={{ opacity: 0, y: 30 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.6, delay: 0.7 }}
+            className="grid lg:grid-cols-3 gap-6"
+          >
             <Card className="p-6 border-none shadow-sm lg:col-span-2">
               <h3 className="text-lg font-bold mb-4">Tendência de Faturamento</h3>
               <div className="h-72">
@@ -520,9 +750,87 @@ export default function Dashboard() {
                 {lotesAlerta.length === 0 && <p className="text-muted-foreground text-center">Tudo em dia.</p>}
               </div>
             </Card>
-          </div>
+          </motion.div>
 
-          <div className="grid md:grid-cols-2 gap-6">
+          <motion.div 
+            initial={{ opacity: 0, y: 30 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.6, delay: 0.8 }}
+            className="grid md:grid-cols-2 gap-6 mt-6"
+          >
+            <Card className="p-6 border-none shadow-sm flex flex-col items-center">
+              <h3 className="text-sm font-bold text-muted-foreground uppercase tracking-widest mb-4 w-full text-center">
+                Distribuição de Custos
+              </h3>
+              {despesasChartData.length > 0 ? (
+                <div className="h-60 w-full flex justify-center">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={despesasChartData}
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={60}
+                        outerRadius={80}
+                        paddingAngle={5}
+                        dataKey="value"
+                      >
+                        {despesasChartData.map((entry, index) => (
+                          <Cell key={`cell-${index}`} fill={despesasColors[index % despesasColors.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip formatter={(value: number) => brl(value)} />
+                      <Legend verticalAlign="bottom" height={36} iconType="circle" />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <div className="h-60 flex items-center justify-center text-muted-foreground">
+                  Sem dados de custos
+                </div>
+              )}
+            </Card>
+
+            <Card className="p-6 border-none shadow-sm flex flex-col items-center">
+              <h3 className="text-sm font-bold text-muted-foreground uppercase tracking-widest mb-4 w-full text-center">
+                Formas de Recebimento
+              </h3>
+              {pagamentosChartData.length > 0 ? (
+                <div className="h-60 w-full flex justify-center">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={pagamentosChartData}
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={60}
+                        outerRadius={80}
+                        paddingAngle={5}
+                        dataKey="value"
+                      >
+                        {pagamentosChartData.map((entry, index) => (
+                          <Cell key={`cell-${index}`} fill={pagamentosColors[index % pagamentosColors.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip formatter={(value: number) => brl(value)} />
+                      <Legend verticalAlign="bottom" height={36} iconType="circle" />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <div className="h-60 flex items-center justify-center text-muted-foreground">
+                  Sem dados de recebimento
+                </div>
+              )}
+            </Card>
+          </motion.div>
+
+          <motion.div 
+            initial={{ opacity: 0, y: 30 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.6, delay: 0.9 }}
+            className="grid md:grid-cols-2 gap-6"
+          >
             <Card className="p-6 border-none shadow-sm">
               <h3 className="text-lg font-bold mb-4 flex items-center gap-2"><ArrowUpRight className="h-4 w-4" /> Top Produtos</h3>
               <div className="space-y-2">
@@ -546,7 +854,7 @@ export default function Dashboard() {
                 ))}
               </div>
             </Card>
-          </div>
+          </motion.div>
         </TabsContent>
 
         <TabsContent value="vendas" className="space-y-6 mt-0 outline-none">
@@ -554,6 +862,7 @@ export default function Dashboard() {
             <Card className="p-6 border-none shadow-sm">
               <h3 className="text-lg font-bold mb-6 flex items-center gap-2 text-primary">
                 <TrendingUp className="h-5 w-5" /> Ranking por Faturamento
+                <HelpTooltip content="Ordena os vendedores pelo valor total (em R$) das vendas realizadas no período selecionado." />
               </h3>
               <div className="space-y-4">
                 {rankingVendedores.map((v, idx) => (
@@ -580,6 +889,7 @@ export default function Dashboard() {
             <Card className="p-6 border-none shadow-sm">
               <h3 className="text-lg font-bold mb-6 flex items-center gap-2 text-accent">
                 <Target className="h-5 w-5" /> Ranking por Volume
+                <HelpTooltip content="Ordena os vendedores pela quantidade total de itens (unidades) vendidos no período, independentemente do valor." />
               </h3>
               <div className="space-y-4">
                 {[...rankingVendedores].sort((a,b) => b.vendasCount - a.vendasCount).map((v, idx) => (
@@ -632,7 +942,83 @@ export default function Dashboard() {
             </div>
           </Card>
         </TabsContent>
-      </Tabs>
+
+        <TabsContent value="estoque" className="space-y-6 mt-0 outline-none">
+          <div className="grid md:grid-cols-2 gap-6">
+            <Card className="p-6 border-none shadow-sm">
+              <h3 className="text-lg font-bold mb-6 flex items-center gap-2 text-red-600">
+                <AlertTriangle className="h-5 w-5" /> Alertas de Reposição
+              </h3>
+              <div className="space-y-4">
+                {produtos.filter(p => {
+                  const stock = producoes.filter(pr => pr.produtoId === p.id).reduce((s, pr) => s + (pr.estoqueRestante || 0), 0);
+                  return p.estoqueMinimo && stock < p.estoqueMinimo;
+                }).map(p => {
+                  const stock = producoes.filter(pr => pr.produtoId === p.id).reduce((s, pr) => s + (pr.estoqueRestante || 0), 0);
+                  return (
+                    <div key={p.id} className="flex items-center justify-between p-4 bg-red-50 border border-red-100 rounded-xl">
+                      <div>
+                        <p className="font-bold text-sm text-red-900">{p.nome}</p>
+                        <p className="text-[10px] text-red-700 uppercase font-black">Estoque Crítico</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-black text-red-600">{num(stock)} <span className="text-[10px] font-normal">un</span></p>
+                        <p className="text-[10px] text-red-700">Mínimo: {num(p.estoqueMinimo)}</p>
+                      </div>
+                    </div>
+                  );
+                })}
+                {produtos.filter(p => {
+                  const stock = producoes.filter(pr => pr.produtoId === p.id).reduce((s, pr) => s + (pr.estoqueRestante || 0), 0);
+                  return p.estoqueMinimo && stock < p.estoqueMinimo;
+                }).length === 0 && (
+                  <div className="py-12 text-center text-muted-foreground italic">
+                    Nenhum produto abaixo do estoque mínimo.
+                  </div>
+                )}
+              </div>
+            </Card>
+
+            <Card className="p-6 border-none shadow-sm">
+              <h3 className="text-lg font-bold mb-6 flex items-center gap-2 text-primary">
+                <Activity className="h-5 w-5" /> Previsão de Ruptura (IA)
+              </h3>
+              <div className="space-y-4">
+                {produtos.filter(p => p.estoqueMinimo).map(p => {
+                  const stock = producoes.filter(pr => pr.produtoId === p.id).reduce((s, pr) => s + (pr.estoqueRestante || 0), 0);
+                  const last30Days = Date.now() - 30 * 24 * 3600 * 1000;
+                  const sales30 = vendas.filter(v => v.produtoId === p.id && v.data >= last30Days).reduce((s, v) => s + v.quantidade, 0);
+                  const avgDaily = sales30 / 30;
+                  const daysLeft = avgDaily > 0 ? Math.floor(stock / avgDaily) : Infinity;
+
+                  if (daysLeft > 30 || stock === 0) return null;
+
+                  return (
+                    <div key={p.id} className="flex items-center justify-between p-4 bg-primary/5 border border-primary/10 rounded-xl">
+                      <div>
+                        <p className="font-bold text-sm">{p.nome}</p>
+                        <p className="text-[10px] text-muted-foreground uppercase font-black">Tendência de Saída</p>
+                      </div>
+                      <div className="text-right">
+                        <p className={`font-black ${daysLeft < 5 ? "text-red-600" : "text-primary"}`}>
+                          {daysLeft} {daysLeft === 1 ? "dia" : "dias"}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground">para acabar o estoque</p>
+                      </div>
+                    </div>
+                  );
+                }).filter(Boolean).length === 0 && (
+                  <div className="py-12 text-center text-muted-foreground italic">
+                    Nenhuma previsão de ruptura para os próximos 30 dias.
+                  </div>
+                )}
+              </div>
+            </Card>
+          </div>
+            </TabsContent>
+          </Tabs>
+        );
+      })()}
     </div>
   );
 }

@@ -1,25 +1,21 @@
 import { db } from "./db";
 
-const PAYER_DATA = {
-  name: "Renato Ivesson Lima da Silva",
-  cpfCnpj: "106.714.824-83",
-  email: "ti.praticadigital@gmail.com",
-  phone: "84986678298",
-  mobilePhone: "84986678298"
-};
+const BASE_URL = "https://www.asaas.com/api/v3";
 
 async function getAsaasConfig() {
   const config = await db.configSistema.get("config");
   if (!config?.asaasApiKey) return null;
-
-  const baseUrl = config.sandboxMode !== false 
-    ? "https://sandbox.asaas.com/api/v3" 
-    : "https://www.asaas.com/api/v3";
-
-  return { baseUrl, apiKey: config.asaasApiKey };
+  return { baseUrl: BASE_URL, apiKey: config.asaasApiKey };
 }
 
-export async function criarPagamentoPix(valor: number) {
+export interface PayerData {
+  name: string;
+  cpfCnpj: string;
+  email: string;
+  phone: string;
+}
+
+export async function criarPagamentoPix(valor: number, payer: PayerData, description = "Venda Precifica") {
   const config = await getAsaasConfig();
   if (!config) throw new Error("Chave de API do Asaas não configurada.");
 
@@ -32,14 +28,14 @@ export async function criarPagamentoPix(valor: number) {
     },
     body: JSON.stringify({
       billingType: "PIX",
-      customer: null, // Verificaremos se precisamos criar um customer ou se podemos passar dados diretos
-      name: PAYER_DATA.name,
-      cpfCnpj: PAYER_DATA.cpfCnpj,
-      email: PAYER_DATA.email,
-      phone: PAYER_DATA.phone,
+      customer: null,
+      name: payer.name,
+      cpfCnpj: payer.cpfCnpj,
+      email: payer.email,
+      phone: payer.phone,
       value: valor,
       dueDate: new Date(Date.now() + 86400000).toISOString().split('T')[0], // 1 dia de validade
-      description: "Renovação Precifica - Sistema de Gestão"
+      description: description
     })
   });
 
@@ -70,17 +66,13 @@ export async function verificarStatusPagamento(paymentId: string) {
   });
 
   const data = await response.json();
-  // Status possíveis: RECEIVED, CONFIRMED, OVERDUE, etc.
   return data.status;
 }
 
-export async function testarConexaoAsaas(apiKey: string, isSandbox: boolean) {
-  const baseUrl = isSandbox
-    ? "https://sandbox.asaas.com/api/v3"
-    : "https://www.asaas.com/api/v3";
-
+export async function testarConexaoAsaas(apiKey: string, _isSandbox: boolean) {
+  // Ignora o parâmetro _isSandbox e usa sempre produção
   try {
-    const response = await fetch(`${baseUrl}/accounts`, {
+    const response = await fetch(`${BASE_URL}/accounts`, {
       headers: {
         "access_token": apiKey,
       },

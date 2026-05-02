@@ -16,25 +16,31 @@ import { toast } from "sonner";
 import {
   UserPlus, Users, Shield, Trash2, Loader2, Edit2, Plus,
   LayoutDashboard, Package, BookOpen, Factory, ShoppingCart,
-  AlertTriangle, UserCheck, Settings, Building2, ChevronRight
+  AlertTriangle, UserCheck, Settings, Building2, ChevronRight,
+  ShoppingBag, Truck, ClipboardList, HandCoins, BarChart3
 } from "lucide-react";
+import HelpTooltip from "@/components/HelpTooltip";
 
 // ─── Todos os módulos disponíveis ────────────────────────────────────────────
 const TODOS_MODULOS = [
   { id: "dashboard",  label: "Painel de Controle", icon: LayoutDashboard },
-  { id: "insumos",    label: "Insumos",             icon: Package },
-  { id: "produtos",   label: "Catálogo",            icon: BookOpen },
-  { id: "producao",   label: "Produção",             icon: Factory },
-  { id: "vendas",     label: "Vendas",               icon: ShoppingCart },
-  { id: "avarias",    label: "Avarias",              icon: AlertTriangle },
-  { id: "clientes",   label: "Clientes",             icon: Users },
+  { id: "pedidos",    label: "Gestão de Pedidos",   icon: ShoppingBag },
+  { id: "entrega",    label: "Entregas & Logística",icon: Truck },
+  { id: "insumos",    label: "Insumos & Compras",   icon: Package },
+  { id: "produtos",   label: "Catálogo & Preços",   icon: BookOpen },
+  { id: "producao",   label: "Produção & Fábrica",  icon: Factory },
+  { id: "qualidade",  label: "Gestão de Qualidade", icon: ClipboardList },
+  { id: "vendas",     label: "Vendas & PDV",        icon: ShoppingCart },
+  { id: "avarias",    label: "Avarias & Perdas",    icon: AlertTriangle },
+  { id: "clientes",   label: "Gestão de Clientes",  icon: Users },
+  { id: "despesas",   label: "Financeiro & DRE",    icon: HandCoins },
   { id: "usuarios",   label: "Gerenciar Equipe",     icon: UserCheck },
-  { id: "ajustes",    label: "Ajustes",              icon: Settings },
+  { id: "ajustes",    label: "Ajustes Gerais",      icon: Settings },
 ];
 
 // Permissões padrão por tipo de cargo
 const PERMISSOES_PADRAO: Record<string, string[]> = {
-  admin:    ["dashboard", "insumos", "produtos", "producao", "producao_full", "vendas", "vendas_full", "avarias", "clientes", "usuarios", "ajustes"],
+  admin:    ["dashboard", "pedidos", "entrega", "insumos", "produtos", "producao", "producao_full", "qualidade", "vendas", "vendas_full", "avarias", "clientes", "despesas", "usuarios", "ajustes"],
   vendedor: ["vendas"], // Restrito
   operacao: ["producao"], // Restrito
 };
@@ -108,6 +114,14 @@ export default function GerenciarUsuarios() {
   const carregarUsuarios = async () => {
     setLoading(true);
     try {
+      const isDemo = localStorage.getItem("precifica_demo_active") === "true";
+      if (isDemo) {
+        const data = await db.perfis.toArray();
+        setUsuarios(data);
+        setLoading(false);
+        return;
+      }
+
       const supabase = await getSupabaseClient();
       if (!supabase) { setLoading(false); return; }
       const { data, error } = await supabase.from("perfis").select("*");
@@ -146,6 +160,25 @@ export default function GerenciarUsuarios() {
     if (!formNome.trim()) return toast.error("Informe o nome");
     setSaving(true);
     try {
+      const isDemo = localStorage.getItem("precifica_demo_active") === "true";
+      if (isDemo) {
+        const id = editingUser?.id || `demo_${Date.now()}`;
+        const uData = {
+          id,
+          full_name: formNome,
+          email: formEmail,
+          role: "vendedor",
+          funcao_id: formFuncaoId,
+          permissoes: formPermissoes,
+          updated_at: Date.now()
+        };
+        await db.perfis.put(uData);
+        toast.success("Usuário salvo (Modo Demo)");
+        setOpenUser(false);
+        carregarUsuarios();
+        return;
+      }
+
       const config = await db.configSistema.get("config");
       if (!config?.supabaseUrl || !config?.supabaseServiceKey)
         throw new Error("Configure o Supabase no Admin Master primeiro.");
@@ -201,8 +234,17 @@ export default function GerenciarUsuarios() {
 
   // ── Excluir usuário ────────────────────────────────────────────────────────
   const excluirUsuario = async (id: string) => {
-    if (!confirm("Remover este usuário? Ele perderá o acesso ao sistema.")) return;
+    if (!confirm("Tem certeza que deseja remover este usuário?")) return;
+    
     try {
+      const isDemo = localStorage.getItem("precifica_demo_active") === "true";
+      if (isDemo) {
+        await db.perfis.delete(id);
+        toast.success("Usuário removido (Modo Demo)");
+        carregarUsuarios();
+        return;
+      }
+
       const config = await db.configSistema.get("config");
       const adminClient = createAdminClient(config!.supabaseUrl!, config!.supabaseServiceKey!);
       const { error } = await adminClient.auth.admin.deleteUser(id);
@@ -262,8 +304,9 @@ export default function GerenciarUsuarios() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Gerenciar Equipe"
+        title="Gerenciar Colaboradores"
         description="Configure funções, setores e controle de acesso por módulo."
+        tutorialId="usuarios"
         actions={
           <Button onClick={abrirNovoUsuario} className="shadow-lg shadow-primary/20">
             <UserPlus className="h-4 w-4 mr-2" /> Novo Colaborador
@@ -273,11 +316,11 @@ export default function GerenciarUsuarios() {
 
       <Tabs defaultValue="usuarios" className="w-full">
         <TabsList className="flex flex-row flex-nowrap overflow-x-auto w-full md:grid md:grid-cols-2 bg-muted/50 p-1 h-auto min-h-12 rounded-xl">
-          <TabsTrigger value="usuarios" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">
-            <Users className="h-4 w-4 mr-2" /> Colaboradores
+          <TabsTrigger value="usuarios" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm flex items-center gap-1">
+            <Users className="h-4 w-4 mr-2" /> Colaboradores <HelpTooltip content="Visualize e gerencie todos os acessos individuais da sua equipe." />
           </TabsTrigger>
-          <TabsTrigger value="funcoes" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">
-            <Shield className="h-4 w-4 mr-2" /> Funções e Setores
+          <TabsTrigger value="funcoes" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm flex items-center gap-1">
+            <Shield className="h-4 w-4 mr-2" /> Funções e Setores <HelpTooltip content="Crie cargos padrão (Ex: Vendedor, Caixa) com permissões pré-definidas." />
           </TabsTrigger>
         </TabsList>
 

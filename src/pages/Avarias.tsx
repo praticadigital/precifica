@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, custoReceita } from "@/lib/db";
+import { trackDeletion } from "@/lib/sync";
 import PageHeader from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -19,6 +20,7 @@ import {
 import { Plus, AlertTriangle, Trash2, ShieldAlert } from "lucide-react";
 import { brl, dateBR, num } from "@/lib/format";
 import { toast } from "sonner";
+import HelpTooltip from "@/components/HelpTooltip";
 
 export default function Avarias() {
   const config = useLiveQuery(() => db.config.get("settings"), []);
@@ -29,6 +31,9 @@ export default function Avarias() {
   const receitas = useLiveQuery(() => db.receitas.toArray(), []);
   const operacoes = useLiveQuery(() => db.operacoes.toArray(), []);
 
+  const activeUser = JSON.parse(localStorage.getItem("precifica_user") || "{}");
+  const isAdmin = ["admin", "master"].includes(activeUser.role);
+
   const [activeTab, setActiveTab] = useState("lancamento");
   const [produtoId, setProdutoId] = useState("");
   const [producaoId, setProducaoId] = useState("");
@@ -36,12 +41,40 @@ export default function Avarias() {
   const [qtd, setQtd] = useState("");
   const [motivo, setMotivo] = useState("");
   const [operacaoId, setOperacaoId] = useState<string>(localStorage.getItem("precifica_last_op") || "");
+  const [filtroOpId, setFiltroOpId] = useState("todas");
 
   useEffect(() => {
     if (operacaoId) localStorage.setItem("precifica_last_op", operacaoId);
   }, [operacaoId]);
 
   const lotes = producoes?.filter((p) => String(p.produtoId) === produtoId) ?? [];
+
+  const excluirAvaria = async (a: any) => {
+    if (!isAdmin) {
+      await db.solicitacoes.add({
+        tipo: "excluir_avaria",
+        dados: a,
+        usuarioId: activeUser.id,
+        usuarioNome: activeUser.email,
+        data: Date.now(),
+        status: "pendente"
+      });
+      return toast.info("Solicitação de exclusão de avaria enviada para aprovação.");
+    }
+    if (!confirm("Excluir esta avaria? O estoque do lote será restaurado.")) return;
+    
+    const lote = producoes?.find(p => p.id === a.producaoId);
+    await db.transaction("rw", [db.avarias, db.producoes], async () => {
+      if (lote) {
+        await db.producoes.update(lote.id!, { 
+          estoqueRestante: lote.estoqueRestante + a.quantidade 
+        });
+      }
+      await trackDeletion("avarias", a.id);
+      await db.avarias.delete(a.id!);
+    });
+    toast.success("Avaria removida e estoque restaurado");
+  };
 
   const salvar = async () => {
     const qValue = parseFloat(qtd.replace(",", ".")) || 0;
@@ -128,30 +161,37 @@ export default function Avarias() {
           estoqueRestante: lote.estoqueRestante + a.quantidade 
         });
       }
+      await trackDeletion("avarias", a.id);
       await db.avarias.delete(a.id!);
     });
     toast.success("Avaria removida");
   };
 
-  const total = avarias?.reduce((s, a) => s + a.custoTotal, 0) ?? 0;
+  const avariasFiltradas = avarias?.filter(a => {
+    const matchesOp = filtroOpId === "todas" || String(a.operacaoId) === filtroOpId;
+    return matchesOp;
+  }) || [];
+
+  const total = avariasFiltradas.reduce((s, a) => s + a.custoTotal, 0);
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Avarias e Desperdícios"
+        title="Perdas e Desperdícios"
         description="Registre perdas e seu impacto direto no financeiro e estoque"
+        tutorialId="perdas"
       />
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="flex flex-row flex-nowrap overflow-x-auto w-full md:grid md:grid-cols-2 bg-muted/50 p-1 h-auto min-h-12 rounded-xl">
-          <TabsTrigger value="lancamento" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">Novo Lançamento</TabsTrigger>
-          <TabsTrigger value="historico" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">Histórico de Perdas</TabsTrigger>
+          <TabsTrigger value="lancamento" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm flex items-center gap-1">Novo Lançamento <HelpTooltip content="Registre uma perda de produto por validade, quebra ou outro motivo." /></TabsTrigger>
+          <TabsTrigger value="historico" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm flex items-center gap-1">Histórico de Perdas <HelpTooltip content="Veja o impacto financeiro acumulado de todos os desperdícios." /></TabsTrigger>
         </TabsList>
 
         <TabsContent value="lancamento" className="mt-0 outline-none">
           <Card className="card-surface p-4 sm:p-6 mb-8 max-w-2xl mx-auto border-destructive/20">
             <h2 className="text-xl font-bold mb-4 flex items-center gap-2 border-b border-border pb-4 text-destructive">
-              <ShieldAlert className="h-5 w-5" /> Registrar Avaria
+              <ShieldAlert className="h-5 w-5" /> Registrar Perda
             </h2>
             <div className="space-y-4 py-2">
               <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest bg-destructive/10 p-2 rounded-md mb-2 text-destructive border border-destructive/20">O lançamento desconta itens do estoque principal.</p>
@@ -214,7 +254,7 @@ export default function Avarias() {
               </div>
               
               <div className="pt-4 mt-2 border-t border-border">
-                <Button onClick={salvar} className="w-full text-lg h-12 bg-destructive hover:bg-destructive/90 text-white">Consolidar Avaria</Button>
+                <Button onClick={salvar} className="w-full text-lg h-12 bg-destructive hover:bg-destructive/90 text-white">Consolidar Perda</Button>
               </div>
             </div>
           </Card>
@@ -222,20 +262,39 @@ export default function Avarias() {
 
         <TabsContent value="historico" className="mt-0 outline-none">
           <div className="grid gap-6">
-            <Card className="card-surface p-5">
-              <p className="text-sm text-muted-foreground">Custo total acumulado em avarias históricas (Independente do Mês)</p>
-              <p className="text-3xl font-bold text-destructive">{brl(total)}</p>
+            <Card className="card-surface p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div>
+                <p className="text-sm text-muted-foreground">Custo total acumulado em avarias históricas</p>
+                <p className="text-3xl font-bold text-destructive">{brl(total)}</p>
+              </div>
+              
+              {operacoes && operacoes.length > 0 && (
+                <div className="w-full sm:w-[200px]">
+                  <Label className="text-[10px] uppercase font-bold text-muted-foreground mb-1.5 block">Filtrar por Unidade</Label>
+                  <Select value={filtroOpId} onValueChange={setFiltroOpId}>
+                    <SelectTrigger className="h-10 bg-background border-none shadow-sm">
+                      <SelectValue placeholder="Todas" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="todas">Todas as Unidades</SelectItem>
+                      {operacoes.map(op => (
+                        <SelectItem key={op.id} value={String(op.id)}>{op.nome}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
             </Card>
 
             <Card className="card-surface p-0 overflow-hidden">
               {avarias?.length === 0 ? (
                 <div className="p-10 text-center">
                   <AlertTriangle className="h-10 w-10 mx-auto text-muted-foreground mb-3 opacity-30" />
-                  <p className="text-muted-foreground">Nenhuma avaria registrada em definitivo.</p>
+                  <p className="text-muted-foreground">Nenhuma perda registrada em definitivo.</p>
                 </div>
               ) : (
                 <ul className="divide-y divide-border">
-                  {avarias?.map((a) => {
+                  {avariasFiltradas.map((a) => {
                     const prod = produtos?.find((p) => p.id === a.produtoId);
                     const cli = clientes?.find((c) => c.id === a.clienteId);
                     const lote = producoes?.find((p) => p.id === a.producaoId);
@@ -249,11 +308,21 @@ export default function Avarias() {
                           </p>
                           {a.motivo && <p className="text-[10px] text-muted-foreground mt-1.5 uppercase font-medium">{a.motivo}</p>}
                         </div>
-                        <div className="flex flex-col sm:flex-row items-end sm:items-center gap-2 sm:gap-4">
-                          <p className="font-black text-destructive tracking-tight">{brl(a.custoTotal)}</p>
-                          <Button size="icon" variant="ghost" onClick={() => excluir(a)}>
-                            <Trash2 className="h-4 w-4 text-muted-foreground hover:text-destructive" />
-                          </Button>
+                        <div className="text-right flex items-center gap-4">
+                          <div>
+                             <p className="font-bold text-destructive text-lg">-{brl(a.custoTotal)}</p>
+                             <p className="text-[10px] text-muted-foreground uppercase font-black">Prejuízo total</p>
+                          </div>
+                          {isAdmin && (
+                            <Button 
+                              size="icon" 
+                              variant="ghost" 
+                              className="text-muted-foreground hover:bg-destructive hover:text-white"
+                              onClick={() => excluirAvaria(a)}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          )}
                         </div>
                       </li>
                     );

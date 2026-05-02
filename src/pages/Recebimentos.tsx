@@ -8,10 +8,12 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { HandCoins, CheckCircle2, Clock, AlertCircle, CalendarDays, Wallet } from "lucide-react";
 import { brl, dateBR } from "@/lib/format";
 import { toast } from "sonner";
 import { differenceInDays } from "date-fns";
+import HelpTooltip from "@/components/HelpTooltip";
 
 export default function Recebimentos() {
   const vendas = useLiveQuery(() => db.vendas.toArray(), []);
@@ -19,12 +21,20 @@ export default function Recebimentos() {
   const clientes = useLiveQuery(() => db.clientes.toArray(), []);
   
   const [activeTab, setActiveTab] = useState("pendentes");
+  const [filtroOpId, setFiltroOpId] = useState("todas");
+  const operacoes = useLiveQuery(() => db.operacoes.toArray(), []);
 
-  const pendentes = vendas?.filter(v => v.statusPagamento === "pendente")
-    .sort((a,b) => (a.dataVencimento || Infinity) - (b.dataVencimento || Infinity)) || [];
+  const pendentes = vendas?.filter(v => {
+    const isPendente = v.statusPagamento === "pendente";
+    const matchesOp = filtroOpId === "todas" || String(v.operacaoId) === filtroOpId;
+    return isPendente && matchesOp;
+  }).sort((a,b) => (a.dataVencimento || Infinity) - (b.dataVencimento || Infinity)) || [];
 
-  const pagosALongPrazo = vendas?.filter(v => v.dataPagamento && v.dataPagamento !== v.data)
-    .sort((a,b) => b.dataPagamento! - a.dataPagamento!) || [];
+  const pagosALongPrazo = vendas?.filter(v => {
+    const isPagoLongo = v.dataPagamento && v.dataPagamento !== v.data;
+    const matchesOp = filtroOpId === "todas" || String(v.operacaoId) === filtroOpId;
+    return isPagoLongo && matchesOp;
+  }).sort((a,b) => b.dataPagamento! - a.dataPagamento!) || [];
 
   const [openDialog, setOpenDialog] = useState(false);
   const [vendaSelecionada, setVendaSelecionada] = useState<any>(null);
@@ -120,20 +130,37 @@ export default function Recebimentos() {
   return (
     <div className="space-y-6 pb-12">
       <PageHeader
-        title="Contas a Receber"
-        description="Controle os boletos e fiados que estão pendurados"
+        title="Entradas de Caixa"
+        description="Controle os boletos e fiados que estão pendentes de recebimento"
+        tutorialId="entradas"
       />
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="flex flex-row flex-nowrap overflow-x-auto w-full md:grid md:grid-cols-2 bg-muted/50 p-1 h-auto min-h-12 rounded-xl">
-          <TabsTrigger value="pendentes" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">A Receber</TabsTrigger>
-          <TabsTrigger value="historico" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">Recebidas</TabsTrigger>
-        </TabsList>
+        <div className="flex flex-col sm:flex-row gap-3 items-center justify-between bg-muted/30 p-2 rounded-xl mb-4">
+           <TabsList className="grid grid-cols-2 bg-muted/50 p-1 h-auto min-h-11 rounded-lg w-full sm:w-[300px]">
+             <TabsTrigger value="pendentes" className="rounded-md data-[state=active]:bg-card data-[state=active]:shadow-sm flex items-center gap-1">A Receber <HelpTooltip content="Vendas feitas a prazo que ainda não foram pagas pelo cliente." /></TabsTrigger>
+             <TabsTrigger value="historico" className="rounded-md data-[state=active]:bg-card data-[state=active]:shadow-sm flex items-center gap-1">Recebidas <HelpTooltip content="Pagamentos que já foram confirmados manualmente." /></TabsTrigger>
+           </TabsList>
+           
+           {operacoes && operacoes.length > 0 && (
+              <Select value={filtroOpId} onValueChange={setFiltroOpId}>
+                <SelectTrigger className="w-full sm:w-[200px] h-11 bg-card border-none shadow-sm">
+                  <SelectValue placeholder="Todas as Unidades" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="todas">Todas as Unidades</SelectItem>
+                  {operacoes.map(op => (
+                    <SelectItem key={op.id} value={String(op.id)}>{op.nome}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+           )}
+        </div>
 
         <TabsContent value="pendentes" className="mt-0 outline-none">
           <div className="flex bg-card p-4 rounded-xl border border-destructive/20 items-center justify-between shadow-sm mb-6 max-w-xl mx-auto">
              <div>
-               <p className="text-sm font-bold text-destructive uppercase tracking-wider mb-1">Montante na Rua (Fiado)</p>
+               <p className="text-sm font-bold text-destructive uppercase tracking-wider mb-1 flex items-center gap-1">Montante na Rua (Fiado) <HelpTooltip content="Soma de todas as vendas a prazo que ainda estão pendentes de pagamento." /></p>
                <p className="text-3xl font-black text-destructive">{brl(totalPendente)}</p>
              </div>
              <HandCoins className="h-10 w-10 text-destructive opacity-30" />

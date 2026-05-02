@@ -1,0 +1,15 @@
+services:
+  precifica-app:
+    build:
+      context: .
+      args:
+        - VITE_SUPABASE_URL=${VITE_SUPABASE_URL}
+        - VITE_SUPABASE_ANON_KEY=${VITE_SUPABASE_ANON_KEY}
+        - VITE_SUPABASE_SERVICE_ROLE_KEY=${VITE_SUPABASE_SERVICE_ROLE_KEY}
+    image: renatolima2026/precifica:latest
+    container_name: precifica-app
+    ports:
+      - "80:80"
+    restart: always
+    env_file:
+      - .env

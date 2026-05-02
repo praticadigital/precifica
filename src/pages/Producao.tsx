@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, Produto, Receita, ReceitaItem, custoReceita } from "@/lib/db";
+import { trackDeletion } from "@/lib/sync";
 import PageHeader from "@/components/PageHeader";
 import { ShoppingBag } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -35,7 +36,8 @@ import {
   AlertCircle,
   Package,
   Truck,
-  Download
+  Download,
+  Pencil
 } from "lucide-react";
 import { brl, dateBR, num } from "@/lib/format";
 import { generatePDF } from "@/lib/reports";
@@ -48,11 +50,21 @@ import {
   startOfMonth, 
   endOfMonth 
 } from "date-fns";
+import HelpTooltip from "@/components/HelpTooltip";
 
 export default function Producao() {
   const config = useLiveQuery(() => db.config.get("settings"), []);
   const activeUser = JSON.parse(localStorage.getItem("precifica_user") || "{}");
-  const temAcessoTotal = activeUser.role === "admin" || activeUser.role === "master" || (activeUser.permissoes || []).includes("producao_full");
+  const isMasterOrAdmin = activeUser.role === "admin" || activeUser.role === "master";
+  const perms = activeUser.modulos_acesso || [];
+  
+  const canLancamento = isMasterOrAdmin || perms.includes("lancamento");
+  const canEstoque = isMasterOrAdmin || perms.includes("estoque");
+  const canHistorico = isMasterOrAdmin || perms.includes("historico");
+  const canGestao = isMasterOrAdmin || perms.includes("gestao");
+
+  const temAcessoTotal = canLancamento && canEstoque && canHistorico && canGestao;
+  const isAdmin = isMasterOrAdmin;
 
   const produtos = useLiveQuery(() => db.produtos.toArray(), []);
   const receitas = useLiveQuery(() => db.receitas.toArray(), []);
@@ -64,23 +76,15 @@ export default function Producao() {
   const [openRec, setOpenRec] = useState(false);
   const [openFab, setOpenFab] = useState(false);
   const [produtoSel, setProdutoSel] = useState<Produto | null>(null);
-  const [activeTab, setActiveTab] = useState("estoque");
+  const [activeTab, setActiveTab] = useState(canEstoque ? "estoque" : canLancamento ? "lancamento" : "historico");
   const [selectedOpId, setSelectedOpId] = useState<string>("todas");
   const [gestaoPeriodo, setGestaoPeriodo] = useState<"hoje" | "semana" | "mes">("hoje");
 
-  // Transferência
+  // Transferência Dinâmica
   const [openTransf, setOpenTransf] = useState(false);
   const [transfDestinoId, setTransfDestinoId] = useState("");
-  const [transfItems, setTransfItems] = useState<{
-    id: number;
-    produtoNome: string;
-    lote: string;
-    saldo: number;
-    quantidade: string;
-    custoUnitario: number;
-    validade?: number;
-    operacaoOrigemId?: number;
-  }[]>([]);
+  const [transfQtd, setTransfQtd] = useState("");
+  const [transfOrigem, setTransfOrigem] = useState<{produtoId: number; operacaoId?: number; saldoTotal: number; produtoNome: string} | null>(null);
 
   // Receita form
   const [rendimento, setRendimento] = useState("1");
@@ -94,7 +98,39 @@ export default function Producao() {
   const [temGasto, setTemGasto] = useState(false);
   const [gastoTipo, setGastoTipo] = useState<"fixo" | "percentual">("percentual");
   const [gastoValor, setGastoValor] = useState("");
-  const [custoCompra, setCustoCompra] = useState("");
+
+  // Edição de Lote
+  const [loteParaEditar, setLoteParaEditar] = useState<any>(null);
+
+  const reverterInsumos = async (loteProd: any) => {
+    const r = receitas?.find((x) => x.produtoId === loteProd.produtoId);
+    if (!r || r.rendimento <= 0) return;
+
+    const multiplo = (loteProd.quantidade / r.rendimento);
+    if (multiplo > 0) {
+      for (const item of r.itens) {
+        let qtdParaDevolver = item.quantidade * multiplo;
+        const comprasInsumo = await db.compras
+          .where("insumoId").equals(item.insumoId)
+          .sortBy("data");
+        
+        // Devolve do mais novo para o mais antigo para preservar a lógica FIFO
+        for (const c of comprasInsumo.reverse()) {
+          if (qtdParaDevolver <= 0) break;
+          const qtdAtual = c.quantidadeRestante !== undefined ? c.quantidadeRestante : c.quantidade;
+          const espaco = c.quantidade - qtdAtual;
+          
+          if (espaco > 0) {
+            const devolvido = Math.min(espaco, qtdParaDevolver);
+            await db.compras.update(c.id!, { 
+              quantidadeRestante: qtdAtual + devolvido 
+            });
+            qtdParaDevolver -= devolvido;
+          }
+        }
+      }
+    }
+  };
 
   const abrirReceita = async (p: Produto) => {
     setProdutoSel(p);
@@ -125,102 +161,142 @@ export default function Producao() {
     toast.success("Receita salva com sucesso!");
   };
 
-  const abrirFabricacao = (p: Produto) => {
-    setProdutoSel(p);
-    
-    // Sugestão de lote: L + AAAAMMDD
-    const hoje = format(new Date(), "yyyyMMdd");
-    const sugestaoLote = `L${hoje}`;
-    
-    // Verifica se já existe um lote hoje para este produto para sugerir o mesmo
-    const loteExistente = producoes?.find(
-      (x) => x.produtoId === p.id && x.lote === sugestaoLote
-    );
-
-    setLote(sugestaoLote);
-    setQtdFab("");
-    setTemGasto(false);
-    setGastoTipo("percentual");
-    setGastoValor("");
-    setCustoCompra("");
-    setOpenFab(true);
-  };
-
   const salvarFabricacao = async () => {
     if (!produtoSel?.id) return;
-    const qValue = parseFloat(qtdFab.replace(",", ".")) || 0;
-    if (!qValue) return toast.error("Informe a quantidade");
+    const q = parseFloat(qtdFab.replace(",", ".")) || 0;
+    if (!q) return toast.error("Informe a quantidade");
     
-    let finalTotal = 0;
+    const r = receitas?.find((x) => x.produtoId === produtoSel.id);
+    if (!r) return toast.error("Cadastre a ficha técnica (receita) antes de produzir");
+    
+    const totalReceita = await custoReceita(r);
+    const custoUnBase = r.rendimento > 0 ? totalReceita / r.rendimento : 0;
+    const baseTotal = custoUnBase * q;
+    
     let extra = 0;
-    let custoUnFinal = 0;
-
-    if (produtoSel.tipo === "revenda") {
-      finalTotal = parseFloat(custoCompra.replace(",", ".")) || 0;
-      custoUnFinal = qValue > 0 ? finalTotal / qValue : 0;
-    } else {
-      const r = receitas?.find((x) => x.produtoId === produtoSel.id);
-      if (!r) return toast.error("Cadastre a ficha técnica (receita) antes de produzir");
-      
-      const totalReceita = await custoReceita(r);
-      const custoUnBase = r.rendimento > 0 ? totalReceita / r.rendimento : 0;
-      const baseTotal = custoUnBase * qValue;
-      
-      if (temGasto) {
-        const v = parseFloat(gastoValor.replace(",", ".")) || 0;
-        if (gastoTipo === "fixo") extra = v;
-        else extra = baseTotal * (v / 100);
-      }
-
-      finalTotal = baseTotal + extra;
-      custoUnFinal = qValue > 0 ? finalTotal / qValue : 0;
+    if (temGasto) {
+      const v = parseFloat(gastoValor.replace(",", ".")) || 0;
+      if (gastoTipo === "fixo") extra = v;
+      else extra = baseTotal * (v / 100);
     }
+
+    const cTotal = baseTotal + extra;
+    const cUnitario = q > 0 ? cTotal / q : 0;
     
     const validade =
       produtoSel.validadeDias && produtoSel.validadeDias > 0
         ? Date.now() + produtoSel.validadeDias * 24 * 3600 * 1000
         : undefined;
 
-    await db.producoes.add({
-      produtoId: produtoSel.id,
-      lote,
-      quantidade: qValue,
-      custoUnitario: custoUnFinal,
-      custoTotal: finalTotal,
-      data: Date.now(),
-      usuarioId: userLogado.id,
-      operacaoId: fabOperacaoId ? parseInt(fabOperacaoId) : undefined,
-      validade,
-      estoqueRestante: qValue,
-      ...(temGasto && {
-        gastoOcultoTipo: gastoTipo,
-        gastoOcultoValor: parseFloat(gastoValor.replace(",", ".")) || 0,
-        custoExtra: extra,
-      }),
-    });
+    if (loteParaEditar) {
+      // Reverter insumos gastos anteriormente
+      await reverterInsumos(loteParaEditar);
+      
+      const diff = q - loteParaEditar.quantidade;
+      const novoEstoqueRestante = loteParaEditar.estoqueRestante + diff;
+      
+      if (novoEstoqueRestante < 0) {
+        return toast.error("A nova quantidade é menor do que o que já foi vendido deste lote!");
+      }
+
+      await db.producoes.update(loteParaEditar.id, {
+        lote,
+        quantidade: q,
+        custoUnitario: cUnitario,
+        custoTotal: cTotal,
+        operacaoId: fabOperacaoId ? parseInt(fabOperacaoId) : undefined,
+        estoqueRestante: novoEstoqueRestante,
+        data: loteParaEditar.data,
+        validade
+      });
+    } else {
+      await db.producoes.add({
+        produtoId: produtoSel.id,
+        lote,
+        quantidade: q,
+        custoUnitario: cUnitario,
+        custoTotal: cTotal,
+        data: Date.now(),
+        usuarioId: activeUser.id,
+        operacaoId: fabOperacaoId ? parseInt(fabOperacaoId) : undefined,
+        validade,
+        estoqueRestante: q,
+        ...(temGasto && {
+          gastoOcultoTipo: gastoTipo,
+          gastoOcultoValor: parseFloat(gastoValor.replace(",", ".")) || 0,
+          custoExtra: extra,
+        }),
+      });
+    }
+
+    // Baixa no estoque dos insumos (FIFO) - serve para novo ou editado (já que revertemos)
+    const multiplo = r.rendimento > 0 ? (q / r.rendimento) : 0;
+    if (multiplo > 0) {
+      for (const item of r.itens) {
+        let qtdNecessaria = item.quantidade * multiplo;
+        const comprasInsumo = await db.compras
+          .where("insumoId").equals(item.insumoId)
+          .sortBy("data");
+
+        for (const c of comprasInsumo) {
+          if (qtdNecessaria <= 0) break;
+          const qtdAtual = c.quantidadeRestante !== undefined ? c.quantidadeRestante : c.quantidade;
+          
+          if (qtdAtual > 0) {
+            const abatido = Math.min(qtdAtual, qtdNecessaria);
+            await db.compras.update(c.id!, { quantidadeRestante: qtdAtual - abatido });
+            qtdNecessaria -= abatido;
+          }
+        }
+      }
+    }
     
     setOpenFab(false);
-    if (temAcessoTotal) {
+    setLoteParaEditar(null);
+    if (canHistorico && !loteParaEditar) {
       setActiveTab("historico");
     }
-    toast.success(`Lote ${lote} registrado na produção`);
+    toast.success(loteParaEditar ? "Lote de produção atualizado" : `Lote ${lote} registrado na produção`);
+  };
+
+  const excluirProducao = async (l: any) => {
+    if (!isAdmin) {
+      await db.solicitacoes.add({
+        tipo: "excluir_producao",
+        dados: l,
+        usuarioId: activeUser.id,
+        usuarioNome: activeUser.email,
+        data: Date.now(),
+        status: "pendente"
+      });
+      return toast.info("Solicitação de exclusão de lote enviada para aprovação.");
+    }
+    if (!confirm("Excluir este lote de produção? Isso devolverá os insumos ao estoque e afetará o saldo do produto acabado.")) return;
+    
+    await db.transaction("rw", [db.producoes, db.compras], async () => {
+      await reverterInsumos(l);
+      await trackDeletion("producoes", l.id);
+      await db.producoes.delete(l.id!);
+    });
+    
+    toast.success("Produção excluída e insumos devolvidos.");
   };
 
   const exportarEstoque = async () => {
-     // Agrupar por Produto + Unidade
      const estConsolidado: Record<string, { produto: string; operacao: string; saldo: number }> = {};
      
      producoes?.forEach(l => {
        if (l.estoqueRestante <= 0) return;
        const op = operacoes?.find(o => o.id === l.operacaoId);
        const prod = produtos?.find(p => p.id === l.produtoId);
-       if (!prod) return;
+       if (!prod || prod.tipo === "revenda") return;
        
        if (selectedOpId !== "todas" && String(l.operacaoId) !== selectedOpId) return;
 
+       const opLabel = (operacoes?.length ?? 0) > 0 ? (op?.nome || "Sem Local") : "";
        const key = `${l.produtoId}_${l.operacaoId}`;
        if (!estConsolidado[key]) {
-         estConsolidado[key] = { produto: prod.nome, operacao: op?.nome || "Sem Local", saldo: 0 };
+         estConsolidado[key] = { produto: prod.nome, operacao: opLabel, saldo: 0 };
        }
        estConsolidado[key].saldo += l.estoqueRestante;
      });
@@ -253,11 +329,12 @@ export default function Producao() {
     const data = list.map(l => {
        const prod = produtos?.find(p => p.id === l.produtoId);
        const opNome = operacoes?.find(o => o.id === l.operacaoId)?.nome;
+       const opLabel = (operacoes?.length ?? 0) > 0 ? (opNome || "Sem local") : "";
        return [
           dateBR(l.data),
           prod?.nome || "Desconhecido",
           l.lote,
-          opNome || "Sem local",
+          opLabel,
           `${num(l.estoqueRestante)} / ${num(l.quantidade)} un`,
           brl(l.custoUnitario)
        ];
@@ -272,15 +349,70 @@ export default function Producao() {
     });
   };
 
-  const userLogado = JSON.parse(localStorage.getItem("precifica_user") || "{}");
-  const isAdmin = ["admin", "master"].includes(userLogado.role);
+  const salvarTransferencia = async () => {
+    if (!transfOrigem) return;
+    const destId = parseInt(transfDestinoId);
+    if (!destId) return toast.error("Selecione a loja de destino.");
+    
+    const qtdReq = parseFloat(transfQtd.replace(",", ".")) || 0;
+    if (qtdReq <= 0 || qtdReq > transfOrigem.saldoTotal) {
+      return toast.error("Quantidade inválida ou maior que o saldo disponível.");
+    }
+
+    const destOp = operacoes?.find(o => o.id === destId);
+    
+    // Buscar todos os lotes disponíveis da origem (FIFO)
+    const lotesOrigem = producoes?.filter(l => 
+      l.produtoId === transfOrigem.produtoId && 
+      l.operacaoId === transfOrigem.operacaoId && 
+      l.estoqueRestante > 0
+    ).sort((a,b) => a.data - b.data) || [];
+
+    await db.transaction("rw", db.producoes, async () => {
+      let qtdRestante = qtdReq;
+      
+      for (const lote of lotesOrigem) {
+        if (qtdRestante <= 0) break;
+        
+        const abatido = Math.min(lote.estoqueRestante, qtdRestante);
+        
+        // Cria no destino
+        await db.producoes.add({
+          produtoId: lote.produtoId,
+          lote: lote.lote + "-T",
+          isTransfer: true,
+          quantidade: abatido,
+          custoUnitario: lote.custoUnitario,
+          custoTotal: lote.custoUnitario * abatido,
+          data: Date.now(),
+          operacaoId: destId,
+          usuarioId: activeUser.id,
+          validade: lote.validade,
+          estoqueRestante: abatido
+        });
+
+        // Debita na origem
+        await db.producoes.update(lote.id!, {
+          estoqueRestante: lote.estoqueRestante - abatido
+        });
+        
+        qtdRestante -= abatido;
+      }
+    });
+
+    toast.success(`Transferência de ${num(qtdReq)} un para ${destOp?.nome} concluída!`);
+    setOpenTransf(false);
+  };
+
+  if (!produtos || !receitas || !producoes || !operacoes || !insumos || !avarias) return null;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <PageHeader
-          title="Produção e Entradas"
-          description={isAdmin ? "Gestão de estoque, fichas técnicas e entradas de mercadorias" : "Registro de entradas e produção diária"}
+          title="Produção"
+          description={isAdmin ? "Gestão de estoque e fichas técnicas" : "Registro de produção diária"}
+          tutorialId="producao"
         />
         
         {operacoes && operacoes.length > 0 && (
@@ -307,19 +439,14 @@ export default function Producao() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        {temAcessoTotal ? (
-          <TabsList className="flex flex-row flex-nowrap overflow-x-auto w-full md:grid md:grid-cols-4 bg-muted/50 p-1 h-auto min-h-12 rounded-xl mb-4 shadow-sm border border-border/40">
-            <TabsTrigger value="lancamento" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">Produção & Entradas</TabsTrigger>
-            <TabsTrigger value="estoque" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">Estoque Atual</TabsTrigger>
-            <TabsTrigger value="historico" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm text-xs sm:text-sm">Histórico</TabsTrigger>
-            <TabsTrigger value="gestao" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">Indicadores</TabsTrigger>
-          </TabsList>
-        ) : (
-          <TabsList className="flex flex-row flex-nowrap w-full bg-transparent p-0 mb-4 rounded-none">
-             <div className="flex-1 text-lg font-black pl-2">Fabricação Exclusiva</div>
-          </TabsList>
-        )}
+        <TabsList className={`flex flex-row flex-nowrap overflow-x-auto w-full md:grid md:grid-cols-${(canLancamento?1:0)+(canEstoque?1:0)+(canHistorico?1:0)+(canGestao?1:0)} bg-muted/50 p-1 h-auto min-h-12 rounded-xl mb-4 shadow-sm border border-border/40`}>
+          {canLancamento && <TabsTrigger value="lancamento" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm flex-1 flex items-center gap-1">Produção <HelpTooltip content="Registrar a fabricação de novos lotes de produtos." /></TabsTrigger>}
+          {canEstoque && <TabsTrigger value="estoque" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm flex-1 flex items-center gap-1">Estoque Atual <HelpTooltip content="Ver os saldos e validades dos lotes que estão disponíveis." /></TabsTrigger>}
+          {canHistorico && <TabsTrigger value="historico" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm text-xs sm:text-sm flex-1 flex items-center gap-1">Histórico <HelpTooltip content="Registro cronológico de todas as movimentações." /></TabsTrigger>}
+          {canGestao && <TabsTrigger value="gestao" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm flex-1 flex items-center gap-1">Indicadores <HelpTooltip content="Custos e métricas de produção no período." /></TabsTrigger>}
+        </TabsList>
 
+        {canLancamento && (
         <TabsContent value="lancamento" className="mt-0 outline-none">
           <div className="grid gap-4">
             {produtos?.length === 0 && (
@@ -332,12 +459,7 @@ export default function Producao() {
               </Card>
             )}
 
-            {produtos?.filter(p => {
-              if (selectedOpId === "todas") return true;
-              // Para fabricação, mostramos apenas se o filtro for uma fábrica ou se for a fábrica de origem?
-              // Geralmente mostramos todos na aba de lançamento/receita.
-              return true; 
-            }).map((p) => {
+            {produtos?.filter(p => p.tipo !== "revenda").map((p) => {
               const lotes = producoes?.filter((x) => x.produtoId === p.id) ?? [];
               const estoqueTotal = lotes.reduce((s, l) => s + l.estoqueRestante, 0);
               const r = receitas?.find((x) => x.produtoId === p.id);
@@ -352,31 +474,37 @@ export default function Producao() {
                         </div>
                         <div>
                           <h3 className="font-bold text-base sm:text-lg">{p.nome}</h3>
-                          <div className="flex flex-wrap gap-3 mt-1">
+                          <div className="flex flex-wrap gap-3 mt-1 items-center">
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
                               <Layers className="h-3 w-3" /> Estoque Global: {num(estoqueTotal)} un
+                              <HelpTooltip content="Soma de todos os lotes deste produto disponíveis no momento." />
                             </span>
                             {r && isAdmin && (
                               <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-success">
                                 <Calculator className="h-3 w-3" /> Ficha OK
+                                <HelpTooltip content="Este produto possui ficha técnica configurada, e o sistema abaterá insumos automaticamente." />
                               </span>
                             )}
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 w-full md:w-auto mt-2 md:mt-0">
+                      <div className="flex flex-col sm:flex-row gap-2 mt-4 sm:mt-0 w-full sm:w-auto">
                         {isAdmin && (
                           <Button variant="outline" size="sm" onClick={() => abrirReceita(p)} className="rounded-xl flex-1 md:flex-none h-11 border-dashed">
                             <Beaker className="h-4 w-4 sm:mr-2" /> <span className="hidden sm:inline">Ficha Técnica</span>
                           </Button>
                         )}
-                         <Button size="sm" onClick={() => abrirFabricacao(p)} className="rounded-xl flex-1 md:flex-none h-11 shadow-md">
-                          {p.tipo === "revenda" ? (
-                            <><ShoppingBag className="h-4 w-4 mr-2" /> Registrar Compra</>
-                          ) : (
-                            <><Factory className="h-4 w-4 mr-2" /> {config?.useBatchTracking ? "Registrar Produção" : "Add ao Estoque"}</>
-                          )}
+                        <Button 
+                          onClick={() => {
+                            setProdutoSel(p);
+                            setQtdFab("");
+                            setLote("L" + dateBR(Date.now()).replace(/\//g, ""));
+                            setOpenFab(true);
+                          }}
+                          className="rounded-xl flex-1 md:flex-none h-11"
+                        >
+                          <Plus className="h-4 w-4 mr-2" /> Fabricar Lote
                         </Button>
                       </div>
                     </div>
@@ -386,83 +514,101 @@ export default function Producao() {
             })}
           </div>
         </TabsContent>
+        )}
 
-        {temAcessoTotal && (
-          <>
-            <TabsContent value="estoque" className="mt-0 outline-none">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 items-start">
-            {(() => {
-              // Agrupar por Produto + Unidade
-              const estConsolidado: Record<string, { produto: Produto; operacao: any; saldo: number }> = {};
-              
-              producoes?.forEach(l => {
-                if (l.estoqueRestante <= 0) return;
-                const op = operacoes?.find(o => o.id === l.operacaoId);
-                const prod = produtos?.find(p => p.id === l.produtoId);
-                if (!prod) return;
+        {canEstoque && (
+          <TabsContent value="estoque" className="mt-0 outline-none">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 items-start">
+              {(() => {
+                const estConsolidado: Record<string, { produto: Produto; operacao: any; saldo: number }> = {};
                 
-                // Filtro global aplicado aqui
-                if (selectedOpId !== "todas" && String(l.operacaoId) !== selectedOpId) return;
+                producoes?.forEach(l => {
+                  if (l.estoqueRestante <= 0) return;
+                  const op = operacoes?.find(o => o.id === l.operacaoId);
+                  const prod = produtos?.find(p => p.id === l.produtoId);
+                  if (!prod || prod.tipo === "revenda") return;
+                  
+                  if (selectedOpId !== "todas" && String(l.operacaoId) !== selectedOpId) return;
 
-                const key = `${l.produtoId}_${l.operacaoId}`;
-                if (!estConsolidado[key]) {
-                  estConsolidado[key] = { produto: prod, operacao: op, saldo: 0 };
+                  const key = `${l.produtoId}_${l.operacaoId}`;
+                  if (!estConsolidado[key]) {
+                    estConsolidado[key] = { produto: prod, operacao: op, saldo: 0 };
+                  }
+                  estConsolidado[key].saldo += l.estoqueRestante;
+                });
+
+                const items = Object.values(estConsolidado).sort((a,b) => a.produto.nome.localeCompare(b.produto.nome));
+
+                if (items.length === 0) {
+                  return (
+                    <div className="col-span-full p-12 text-center border border-dashed rounded-xl bg-muted/10">
+                      <p className="text-muted-foreground">Nenhum estoque disponível {selectedOpId !== "todas" ? "nesta unidade" : "no sistema"}.</p>
+                    </div>
+                  );
                 }
-                estConsolidado[key].saldo += l.estoqueRestante;
-              });
 
-              const items = Object.values(estConsolidado).sort((a,b) => a.produto.nome.localeCompare(b.produto.nome));
-
-              if (items.length === 0) {
-                return (
-                  <div className="col-span-full p-12 text-center border border-dashed rounded-xl bg-muted/10">
-                    <p className="text-muted-foreground">Nenhum estoque disponível {selectedOpId !== "todas" ? "nesta unidade" : "no sistema"}.</p>
-                  </div>
-                );
-              }
-
-              return items.map((it, idx) => {
-                const lowStock = it.produto.estoqueMinimo !== undefined && it.saldo < it.produto.estoqueMinimo;
-                return (
-                  <Card key={idx} className={`p-4 border-2 transition-all ${lowStock ? "border-destructive/50 bg-destructive/5" : "border-border bg-card"}`}>
-                    <div className="flex justify-between items-start mb-2">
-                       <h3 className="font-bold text-base truncate pr-2">{it.produto.nome}</h3>
-                       {lowStock && (
-                         <span className="text-[9px] font-black uppercase tracking-widest bg-destructive text-white px-1.5 py-0.5 rounded">Repor</span>
-                       )}
-                    </div>
-                    
-                    <div className="flex items-center gap-2 mb-4">
-                      <span className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground bg-muted px-2 py-0.5 rounded">
-                        🏢 {it.operacao?.nome || "Sem Local"}
-                      </span>
-                    </div>
-
-                    <div className="flex items-end justify-between">
-                       <div>
-                         <p className="text-[10px] text-muted-foreground uppercase font-black">Saldo Atual</p>
-                         <p className={`text-2xl font-black ${lowStock ? "text-destructive" : "text-primary"}`}>{num(it.saldo)} <span className="text-xs font-normal">un</span></p>
-                       </div>
-                       {it.produto.estoqueMinimo !== undefined && (
-                         <div className="text-right">
-                           <p className="text-[10px] text-muted-foreground uppercase font-black">Mínimo</p>
-                           <p className="text-sm font-bold text-muted-foreground">{num(it.produto.estoqueMinimo)}</p>
-                         </div>
-                       )}
-                    </div>
-                    
-                    {lowStock && (
-                      <div className="mt-3 pt-3 border-t border-destructive/20 text-destructive text-[10px] font-bold uppercase flex items-center gap-1">
-                        <AlertCircle className="h-3 w-3" /> Necessário repor {num(it.produto.estoqueMinimo! - it.saldo)} unidades
+                return items.map((it, idx) => {
+                  const lowStock = it.produto.estoqueMinimo !== undefined && it.saldo < it.produto.estoqueMinimo;
+                  return (
+                    <Card key={idx} className={`p-4 border-2 transition-all ${lowStock ? "border-destructive/50 bg-destructive/5" : "border-border bg-card"}`}>
+                      <div className="flex justify-between items-start mb-2">
+                        <h3 className="font-bold text-base truncate pr-2">{it.produto.nome}</h3>
+                        {lowStock && (
+                          <span className="text-[9px] font-black uppercase tracking-widest bg-destructive text-white px-1.5 py-0.5 rounded">Repor</span>
+                        )}
                       </div>
-                    )}
-                  </Card>
-                );
-              });
-            })()}
-          </div>
-        </TabsContent>
+                      
+                      {operacoes && operacoes.length > 0 && (
+                        <div className="flex items-center gap-2 mb-4">
+                          <span className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground bg-muted px-2 py-0.5 rounded">
+                            🏢 {it.operacao?.nome || "Sem Local"}
+                          </span>
+                        </div>
+                      )}
 
+                      <div className="flex items-end justify-between">
+                        <div>
+                          <p className="text-[10px] text-muted-foreground uppercase font-black">Saldo Atual</p>
+                          <p className={`text-2xl font-black ${lowStock ? "text-destructive" : "text-primary"}`}>{num(it.saldo)} <span className="text-xs font-normal">un</span></p>
+                        </div>
+                        {it.produto.estoqueMinimo !== undefined && (
+                          <div className="text-right">
+                            <p className="text-[10px] text-muted-foreground uppercase font-black">Mínimo</p>
+                            <p className="text-sm font-bold text-muted-foreground">{num(it.produto.estoqueMinimo)}</p>
+                          </div>
+                        )}
+                      </div>
+                      
+                      {lowStock && (
+                        <div className="mt-3 pt-3 border-t border-destructive/20 text-destructive text-[10px] font-bold uppercase flex items-center gap-1">
+                          <AlertCircle className="h-3 w-3" /> Necessário repor {num(it.produto.estoqueMinimo! - it.saldo)} unidades
+                        </div>
+                      )}
+                      
+                      {it.saldo > 0 && operacoes && operacoes.length > 1 && isAdmin && (
+                        <Button 
+                          variant="outline" 
+                          size="sm" 
+                          className="w-full mt-3 h-8 border-blue-200 text-blue-600 hover:bg-blue-50 dark:border-blue-900 dark:hover:bg-blue-900/30"
+                          onClick={() => {
+                            setTransfOrigem({ produtoId: it.produto.id!, operacaoId: it.operacao?.id, saldoTotal: it.saldo, produtoNome: it.produto.nome });
+                            setTransfQtd("");
+                            setTransfDestinoId("");
+                            setOpenTransf(true);
+                          }}
+                        >
+                          <Truck className="h-3.5 w-3.5 mr-2" /> Transferir Estoque
+                        </Button>
+                      )}
+                    </Card>
+                  );
+                });
+              })()}
+            </div>
+          </TabsContent>
+        )}
+
+        {canHistorico && (
         <TabsContent value="historico" className="mt-0 outline-none">
           <div className="flex justify-end mb-4">
             <Button variant="outline" size="sm" onClick={exportarHistorico} className="h-9 rounded-lg border-primary/20">
@@ -470,17 +616,21 @@ export default function Producao() {
             </Button>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 items-start">
-             {producoes?.filter(l => {
+             {producoes?.filter(p => {
+                const prodItem = produtos?.find(pr => pr.id === p.produtoId);
+                if (prodItem?.tipo === "revenda") return false;
                 if (selectedOpId === "todas") return true;
-                return String(l.operacaoId) === selectedOpId;
+                return String(p.operacaoId) === selectedOpId;
              }).length === 0 ? (
                 <div className="col-span-full p-12 text-center border border-dashed rounded-xl bg-muted/10">
                    <p className="text-muted-foreground">Nenhum histórico {selectedOpId !== "todas" ? "nesta unidade" : "encontrado"}.</p>
                 </div>
              ) : (
-               producoes?.filter(l => {
+               producoes?.filter(p => {
+                  const prodItem = produtos?.find(pr => pr.id === p.produtoId);
+                  if (prodItem?.tipo === "revenda") return false;
                   if (selectedOpId === "todas") return true;
-                  return String(l.operacaoId) === selectedOpId;
+                  return String(p.operacaoId) === selectedOpId;
                }).map((l) => {
                   const prod = produtos?.find(p => p.id === l.produtoId);
                   const opNome = operacoes?.find(o => o.id === l.operacaoId)?.nome;
@@ -488,39 +638,29 @@ export default function Producao() {
                     <div key={l.id} className="bg-card p-4 rounded-xl shadow-sm border border-border group/lote relative hover:bg-muted/20 transition-colors">
                       {isAdmin && (
                         <div className="absolute top-2 right-2 flex gap-1">
-                          {l.estoqueRestante > 0 && operacoes && operacoes.length > 1 && (
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7 text-blue-500 hover:text-white hover:bg-blue-500 opacity-100 sm:opacity-0 group-hover/lote:opacity-100 transition-all"
-                              title="Transferir para outra filial"
-                              onClick={() => {
-                                setTransfDestinoId("");
-                                setTransfItems([{
-                                  id: l.id!,
-                                  produtoNome: prod?.nome || "Desconhecido",
-                                  lote: l.lote,
-                                  saldo: l.estoqueRestante,
-                                  quantidade: String(l.estoqueRestante),
-                                  custoUnitario: l.custoUnitario,
-                                  validade: l.validade,
-                                  operacaoOrigemId: l.operacaoId
-                                }]);
-                                setOpenTransf(true);
-                              }}
-                            >
-                              <Truck className="h-3.5 w-3.5" />
-                            </Button>
-                          )}
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7 text-muted-foreground hover:text-blue-600 hover:bg-blue-50 opacity-100 sm:opacity-0 group-hover/lote:opacity-100 transition-all"
+                            onClick={() => {
+                              setLoteParaEditar(l);
+                              setProdutoSel(prod || null);
+                              setLote(l.lote);
+                              setQtdFab(String(l.quantidade).replace(".", ","));
+                              setFabOperacaoId(String(l.operacaoId || ""));
+                              setTemGasto(!!l.gastoOcultoTipo);
+                              setGastoTipo(l.gastoOcultoTipo || "percentual");
+                              setGastoValor(String(l.gastoOcultoValor || "").replace(".", ","));
+                              setOpenFab(true);
+                            }}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
                           <Button
                             size="icon"
                             variant="ghost"
                             className="h-7 w-7 text-muted-foreground hover:text-white hover:bg-destructive opacity-100 sm:opacity-0 group-hover/lote:opacity-100 transition-all"
-                            onClick={async () => {
-                              if (!confirm("Excluir este lote de produção? Isso afetará o estoque disponível para vendas.")) return;
-                              await db.producoes.delete(l.id!);
-                              toast.success("Lote excluído");
-                            }}
+                            onClick={() => excluirProducao(l)}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -558,7 +698,9 @@ export default function Producao() {
              )}
           </div>
         </TabsContent>
+        )}
 
+        {canGestao && (
         <TabsContent value="gestao" className="mt-0 outline-none">
           {(() => {
             const hoje = new Date();
@@ -672,8 +814,7 @@ export default function Producao() {
               </div>
             );
           })()}
-            </TabsContent>
-          </>
+        </TabsContent>
         )}
       </Tabs>
 
@@ -786,11 +927,7 @@ export default function Producao() {
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              {produtoSel?.tipo === "revenda" ? (
-                <><ShoppingBag className="h-5 w-5 text-primary" /> Entrada de Mercadoria</>
-              ) : (
-                <><Factory className="h-5 w-5 text-primary" /> Registrar Produção</>
-              )}
+              <Factory className="h-5 w-5 text-primary" /> {loteParaEditar ? "Editar Lote de Produção" : "Registrar Produção"}
             </DialogTitle>
           </DialogHeader>
           <div className="grid gap-6 py-4">
@@ -812,26 +949,9 @@ export default function Producao() {
             </div>
             
             <div className="grid gap-2">
-              <Label htmlFor="fab-qtd">
-                {produtoSel?.tipo === "revenda" ? "Quantidade Comprada (Unidades)" : "Quantidade Produzida (unidades)"}
-              </Label>
+              <Label htmlFor="fab-qtd">Quantidade Produzida (unidades)</Label>
               <Input id="fab-qtd" placeholder="0" value={qtdFab} onChange={(e) => setQtdFab(e.target.value)} inputMode="decimal" className="h-11 border-primary/20" />
             </div>
-
-            {produtoSel?.tipo === "revenda" && (
-              <div className="grid gap-2">
-                <Label htmlFor="custo-compra">Valor Total Pago pelo Lote</Label>
-                <Input 
-                  id="custo-compra" 
-                  placeholder="0,00" 
-                  value={custoCompra} 
-                  onChange={(e) => setCustoCompra(e.target.value)} 
-                  inputMode="decimal" 
-                  className="h-11 border-blue-200" 
-                />
-                <p className="text-[10px] text-muted-foreground italic">* O sistema calculará o custo unitário automaticamente.</p>
-              </div>
-            )}
 
             {operacoes && operacoes.length > 0 && (
               <div className="grid gap-2">
@@ -898,153 +1018,80 @@ export default function Producao() {
             )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpenFab(false)}>Cancelar</Button>
-            <Button onClick={salvarFabricacao} className="shadow-lg shadow-primary/20">Registrar Lote</Button>
+            <Button variant="outline" onClick={() => {
+              setOpenFab(false);
+              setLoteParaEditar(null);
+            }}>Cancelar</Button>
+            <Button onClick={salvarFabricacao} className="shadow-lg shadow-primary/20">
+              {loteParaEditar ? "Salvar Alterações" : "Lançar no Estoque"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={openTransf} onOpenChange={setOpenTransf}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Truck className="h-5 w-5 text-blue-500" /> Guia de Transferência / Remessa
+              <Truck className="h-5 w-5 text-blue-500" /> Transferência de Estoque
             </DialogTitle>
           </DialogHeader>
           
           <div className="grid gap-6 py-4">
+            <div className="p-4 bg-muted/30 rounded-xl border border-border">
+              <p className="text-sm text-muted-foreground mb-1">Produto a ser transferido:</p>
+              <h3 className="text-lg font-bold text-foreground mb-2">{transfOrigem?.produtoNome}</h3>
+              <div className="flex items-center justify-between mt-3 pt-3 border-t border-border/50">
+                <span className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Saldo Disponível:</span>
+                <span className="text-sm font-black text-primary">{num(transfOrigem?.saldoTotal || 0)} un</span>
+              </div>
+            </div>
+
             <div className="space-y-4">
               <div className="grid gap-2">
-                <Label className="text-base font-bold">1. Selecione a Loja de Destino</Label>
+                <Label className="font-bold">Loja / Filial de Destino</Label>
                 <Select value={transfDestinoId} onValueChange={setTransfDestinoId}>
-                  <SelectTrigger className="h-12 border-blue-200 bg-blue-50/30">
-                    <SelectValue placeholder="Para onde estas mercadorias estão indo?" />
+                  <SelectTrigger className="h-12 border-blue-200 bg-blue-50/30 dark:border-blue-900/40 dark:bg-blue-950/20">
+                    <SelectValue placeholder="Para onde enviar?" />
                   </SelectTrigger>
                   <SelectContent>
-                    {operacoes?.filter(o => o.id !== transfItems[0]?.operacaoOrigemId).map(op => (
+                    {operacoes?.filter(o => o.id !== transfOrigem?.operacaoId).map(op => (
                       <SelectItem key={op.id} value={String(op.id)}>{op.nome} ({op.tipo})</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
 
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <Label className="text-base font-bold">2. Itens da Remessa</Label>
-                  <Combobox
-                    placeholder="Adicionar outro produto..."
-                    options={producoes?.filter(l => l.estoqueRestante > 0 && l.operacaoId === transfItems[0]?.operacaoOrigemId && !transfItems.find(it => it.id === l.id)).map(l => ({
-                        value: String(l.id),
-                        label: `${produtos?.find(p => p.id === l.produtoId)?.nome} (Lote: ${l.lote} - Saldo: ${num(l.estoqueRestante)})`
-                    })) || []}
-                    onValueChange={(val) => {
-                       const l = producoes?.find(x => x.id === parseInt(val));
-                       if (!l) return;
-                       const prod = produtos?.find(p => p.id === l.produtoId);
-                       setTransfItems([...transfItems, {
-                          id: l.id!,
-                          produtoNome: prod?.nome || "Desconhecido",
-                          lote: l.lote,
-                          saldo: l.estoqueRestante,
-                          quantidade: String(l.estoqueRestante),
-                          custoUnitario: l.custoUnitario,
-                          validade: l.validade,
-                          operacaoOrigemId: l.operacaoId
-                       }]);
-                    }}
-                    className="w-64"
+              <div className="grid gap-2">
+                <Label className="font-bold">Quantidade a Transferir</Label>
+                <div className="relative">
+                  <Input 
+                    value={transfQtd} 
+                    onChange={(e) => setTransfQtd(e.target.value)}
+                    className="h-12 text-lg font-black pl-4 pr-12"
+                    placeholder="0"
+                    inputMode="decimal"
                   />
+                  <span className="absolute right-4 top-3 text-muted-foreground font-bold">un</span>
                 </div>
-
-                <div className="grid gap-2">
-                   {transfItems.map((it, idx) => (
-                     <Card key={it.id} className="p-3 border-border bg-muted/20 relative group/it">
-                       <Button 
-                         variant="ghost" 
-                         size="icon" 
-                         className="absolute -top-2 -right-2 h-6 w-6 bg-destructive text-white hover:bg-destructive/90 rounded-full shadow-md"
-                         onClick={() => setTransfItems(transfItems.filter((_, i) => i !== idx))}
-                       >
-                         <Trash2 className="h-3 w-3" />
-                       </Button>
-                       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                         <div className="flex-1">
-                            <p className="font-bold text-sm">{it.produtoNome}</p>
-                            <div className="flex gap-2">
-                               <span className="text-[10px] font-black uppercase text-primary tracking-tighter bg-primary/10 px-1.5 py-0.5 rounded">Lote: {it.lote}</span>
-                               <span className="text-[10px] text-muted-foreground uppercase font-bold">Saldo: {num(it.saldo)} un</span>
-                            </div>
-                         </div>
-                         <div className="w-full sm:w-32 flex items-center gap-2">
-                            <Input 
-                               value={it.quantidade} 
-                               onChange={(e) => {
-                                  const novo = [...transfItems];
-                                  novo[idx].quantidade = e.target.value;
-                                  setTransfItems(novo);
-                               }}
-                               className="h-10 text-right font-black"
-                               placeholder="Qtd..."
-                               inputMode="decimal"
-                            />
-                            <span className="text-xs text-muted-foreground">un</span>
-                         </div>
-                       </div>
-                       {parseFloat(it.quantidade.replace(",",".")) > it.saldo && (
-                         <p className="text-[10px] text-destructive font-bold mt-1 animate-pulse">Quantidade maior que o saldo disponível!</p>
-                       )}
-                     </Card>
-                   ))}
-                </div>
+                {parseFloat(transfQtd.replace(",",".")) > (transfOrigem?.saldoTotal || 0) && (
+                  <p className="text-[10px] text-destructive font-bold mt-1">Quantidade maior que o saldo disponível!</p>
+                )}
+                <p className="text-[10px] text-muted-foreground mt-1">
+                  O sistema baixará essa quantidade automaticamente dos lotes mais antigos.
+                </p>
               </div>
             </div>
           </div>
 
-          <DialogFooter className="sticky bottom-0 bg-background pt-4 border-t">
-            <Button variant="outline" onClick={() => setOpenTransf(false)}>Cancelar Remessa</Button>
+          <DialogFooter className="bg-background pt-4 border-t">
+            <Button variant="outline" onClick={() => setOpenTransf(false)}>Cancelar</Button>
             <Button 
-              className="bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-200"
-              disabled={!transfDestinoId || transfItems.length === 0 || transfItems.some(it => {
-                 const q = parseFloat(it.quantidade.replace(",",".")) || 0;
-                 return q <= 0 || q > it.saldo;
-              })}
-              onClick={async () => {
-                 const destId = parseInt(transfDestinoId);
-                 const destOp = operacoes?.find(o => o.id === destId);
-                 
-                 await db.transaction("rw", db.producoes, async () => {
-                    for (const it of transfItems) {
-                       const qtd = parseFloat(it.quantidade.replace(",",".")) || 0;
-                       const originalLote = await db.producoes.get(it.id);
-                       if (!originalLote) continue;
-
-                       // Cria no destino
-                       await db.producoes.add({
-                          produtoId: originalLote.produtoId,
-                          lote: originalLote.lote + "-T",
-                          isTransfer: true, // MARCAR COMO TRANSFERÊNCIA
-                          quantidade: qtd,
-                          custoUnitario: originalLote.custoUnitario,
-                          custoTotal: originalLote.custoUnitario * qtd,
-                          data: Date.now(),
-                          operacaoId: destId,
-                          usuarioId: userLogado.id,
-                          validade: originalLote.validade,
-                          estoqueRestante: qtd
-                       });
-
-                       // Debita na origem
-                       await db.producoes.update(it.id, {
-                          estoqueRestante: originalLote.estoqueRestante - qtd
-                       });
-                    }
-                 });
-
-                 toast.success(`Remessa concluída com sucesso para ${destOp?.nome}!`);
-                 setOpenTransf(false);
-              }}
+              className="bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-200 dark:shadow-none"
+              disabled={!transfDestinoId || !transfQtd || parseFloat(transfQtd.replace(",",".")) <= 0 || parseFloat(transfQtd.replace(",",".")) > (transfOrigem?.saldoTotal || 0)}
+              onClick={salvarTransferencia}
             >
-              Confirmar Transferência de {transfItems.length} Item(ns)
+              Confirmar Transferência
             </Button>
           </DialogFooter>
         </DialogContent>

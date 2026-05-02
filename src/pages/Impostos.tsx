@@ -1,6 +1,7 @@
 import { useState, useMemo } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, NotaFiscal } from "@/lib/db";
+import { trackDeletion } from "@/lib/sync";
 import PageHeader from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -34,9 +35,10 @@ import {
   isSameMonth
 } from "date-fns";
 import { ptBR } from "date-fns/locale";
+import HelpTooltip from "@/components/HelpTooltip";
 
 export default function Impostos() {
-  const notas = useLiveQuery(() => db.notasFiscais.toArray(), []);
+  const notas = useLiveQuery(() => db.notasfiscais.toArray(), []);
   const vendas = useLiveQuery(() => db.vendas.toArray(), []);
 
   const [openNF, setOpenNF] = useState(false);
@@ -215,7 +217,7 @@ export default function Impostos() {
     }
 
     try {
-      await db.notasFiscais.add({
+      await db.notasfiscais.add({
         dataEmissao: tsData,
         numeroNF: numeroNF || undefined,
         nomeEmissor: nomeEmissor || undefined,
@@ -240,7 +242,8 @@ export default function Impostos() {
 
   const apagarNF = async (id: number) => {
     if (confirm("Deseja realmente apagar esta Nota Fiscal?")) {
-      await db.notasFiscais.delete(id);
+      await trackDeletion("notasfiscais", id);
+      await db.notasfiscais.delete(id);
       toast.success("Nota Fiscal apagada.");
     }
   };
@@ -278,6 +281,7 @@ export default function Impostos() {
       <PageHeader
         title="Impostos & NFs"
         description="Controle suas despesas através de Notas Fiscais para abatimento e cálculo de Lucro Real Tributável."
+        tutorialId="impostos"
         actions={
           <div className="flex gap-2">
             <Button onClick={() => setOpenNF(true)}>
@@ -306,8 +310,8 @@ export default function Impostos() {
 
       <Tabs defaultValue="mensal" className="w-full">
         <TabsList className="flex flex-row flex-nowrap overflow-x-auto w-full md:grid md:grid-cols-2 bg-muted/50 p-1 h-auto min-h-12 rounded-xl">
-          <TabsTrigger value="mensal" className="rounded-lg">Demonstrativo Mensal</TabsTrigger>
-          <TabsTrigger value="anual" className="rounded-lg">Demonstrativo Anual</TabsTrigger>
+           <TabsTrigger value="mensal" className="rounded-lg flex items-center gap-1">Demonstrativo Mensal <HelpTooltip content="Resumo das vendas e custos com notas fiscais no mês selecionado." /></TabsTrigger>
+           <TabsTrigger value="anual" className="rounded-lg flex items-center gap-1">Demonstrativo Anual <HelpTooltip content="Visão consolidada do ano para planejamento tributário." /></TabsTrigger>
         </TabsList>
 
         <TabsContent value="mensal" className="space-y-6 mt-0">
@@ -334,7 +338,7 @@ export default function Impostos() {
               <div className="p-3 bg-green-100 text-green-600 rounded-full mb-4">
                 <TrendingUp className="h-6 w-6" />
               </div>
-              <p className="text-sm text-muted-foreground uppercase font-bold tracking-wider mb-1">Lucro Real Tributável</p>
+               <p className="text-sm text-muted-foreground uppercase font-bold tracking-wider mb-1 flex items-center gap-1">Lucro Real Tributável <HelpTooltip content="Faturamento Bruto menos o Custo das Notas Fiscais. Base para cálculo de impostos de renda." /></p>
               <h2 className="text-3xl font-black text-green-600">{brl(resumoMensal.lucroLiquidofiscal)}</h2>
               <p className="text-xs text-muted-foreground mt-2">Base de cálculo livre</p>
             </Card>

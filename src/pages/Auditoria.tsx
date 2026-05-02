@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScanSearch, ClipboardCheck, AlertTriangle, ArrowRightCircle, CheckCircle2 } from "lucide-react";
 import { brl, dateBR, num } from "@/lib/format";
 import { toast } from "sonner";
+import HelpTooltip from "@/components/HelpTooltip";
 
 export default function Auditoria() {
   const config = useLiveQuery(() => db.config.get("settings"), []);
@@ -18,6 +19,8 @@ export default function Auditoria() {
   const producoes = useLiveQuery(() => db.producoes.toArray(), []);
   const operacoes = useLiveQuery(() => db.operacoes.toArray(), []);
   const auditorias = useLiveQuery(() => db.auditorias.orderBy("data").reverse().toArray(), []);
+
+  const user = JSON.parse(localStorage.getItem("precifica_user") || "{}");
 
   const [activeTab, setActiveTab] = useState("lancamento");
   const [operacaoId, setOperacaoId] = useState<string>("todas");
@@ -150,12 +153,13 @@ export default function Auditoria() {
       <PageHeader
         title="Auditoria & Antifurto"
         description="Compare o que existe nas prateleiras contra o sistema. Diferenças gerarão prejuízos na DRE automaticamente."
+        tutorialId="auditoria"
       />
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="flex flex-row flex-nowrap overflow-x-auto w-full md:grid md:grid-cols-2 bg-muted/50 p-1 h-auto min-h-12 rounded-xl">
-          <TabsTrigger value="lancamento" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">Realizar Contagem</TabsTrigger>
-          <TabsTrigger value="historico" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm">Relatório Histórico</TabsTrigger>
+           <TabsTrigger value="lancamento" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm flex items-center gap-1">Realizar Contagem <HelpTooltip content="Inicie um censo físico para alinhar o saldo das prateleiras com o sistema." /></TabsTrigger>
+           <TabsTrigger value="historico" className="rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-sm flex items-center gap-1">Relatório Histórico <HelpTooltip content="Veja as divergências encontradas em auditorias passadas e seu impacto financeiro." /></TabsTrigger>
         </TabsList>
 
         <TabsContent value="lancamento" className="mt-0 outline-none space-y-4">

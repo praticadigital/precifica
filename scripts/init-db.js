@@ -18,7 +18,10 @@ async function init() {
         full_name TEXT,
         role TEXT DEFAULT 'admin',
         status TEXT DEFAULT 'active',
+        plano TEXT DEFAULT 'basico',
+        subscriptionActive BOOLEAN DEFAULT false,
         "expiresAt" BIGINT,
+        "subscriptionStart" BIGINT,
         admin_id UUID,
         last_session_id UUID
       );

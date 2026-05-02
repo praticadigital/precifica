@@ -1,12 +1,24 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { db } from "./db";
 
+// ─── CONFIGURAÇÃO SUPABASE (USANDO VARIÁVEIS DE AMBIENTE) ───
+export const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || "";
+export const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || "";
+export const SUPABASE_SERVICE_ROLE_KEY = import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY || "";
+export const SUPABASE_PAT = import.meta.env.VITE_SUPABASE_PAT || "";
+
 let supabaseInstance: SupabaseClient | null = null;
 
 export async function getSupabaseClient(forceRefresh = false) {
   if (supabaseInstance && !forceRefresh) return supabaseInstance;
 
-  // 1. Tenta usar variáveis de ambiente (Produção / Cloud Run)
+  // Prioridade 1: Hardcoded
+  if (SUPABASE_URL && SUPABASE_ANON_KEY) {
+    supabaseInstance = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    return supabaseInstance;
+  }
+
+  // Prioridade 2: Variáveis de ambiente
   const envUrl = import.meta.env.VITE_SUPABASE_URL;
   const envAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
@@ -15,21 +27,19 @@ export async function getSupabaseClient(forceRefresh = false) {
     return supabaseInstance;
   }
 
-  // 2. Fallback para configuração do Master salva no Banco Local
+  // Fallback: Config local (obsoleto com o hardcode mas mantido por segurança)
   const config = await db.configSistema.get("config");
-  
   if (config?.supabaseUrl && config?.supabaseAnonKey) {
     supabaseInstance = createClient(config.supabaseUrl, config.supabaseAnonKey);
     return supabaseInstance;
   }
   
-  supabaseInstance = null;
   return null;
 }
 
 // Para o AdminMaster usar quando for criar as tabelas
 export function createAdminClient(url: string, serviceKey: string) {
-  return createClient(url, serviceKey, {
+  return createClient(url || SUPABASE_URL, serviceKey || SUPABASE_SERVICE_ROLE_KEY, {
     auth: {
       autoRefreshToken: false,
       persistSession: false

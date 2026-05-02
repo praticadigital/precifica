@@ -4,37 +4,56 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Download, Upload, Cloud, Database } from "lucide-react";
 import { exportBackup, importBackup, db } from "@/lib/db";
+import { pushChanges, pullChanges, trackDeletion } from "@/lib/sync";
 import { toast } from "sonner";
 import { useLiveQuery } from "dexie-react-hooks";
 import { Switch } from "@/components/ui/switch";
-import { Settings2, Tag, Layers, Building2, Plus, Trash2 } from "lucide-react";
+import { Settings2, Tag, Layers, Building2, Plus, Trash2, Palette, Bell, Volume2, Music, RotateCcw } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import HelpTooltip from "@/components/HelpTooltip";
+
+
 
 export default function Ajustes() {
   const config = useLiveQuery(() => db.config.get("settings"), []);
   const operacoes = useLiveQuery(() => db.operacoes.toArray(), []);
   const fileRef = useRef<HTMLInputElement>(null);
   const [syncing, setSyncing] = useState(false);
-  
   const [novaOp, setNovaOp] = useState("");
   const [novaOpTipo, setNovaOpTipo] = useState<"loja" | "fabrica" | "outro">("loja");
+  const [localColor, setLocalColor] = useState<string | null>(null);
+  const [localName, setLocalName] = useState<string | null>(null);
 
   const criarOperacao = async () => {
     if (!novaOp.trim()) return;
-    await db.operacoes.add({ nome: novaOp, tipo: novaOpTipo, createdAt: Date.now() });
+    await db.operacoes.add({ nome: novaOp, tipo: novaOpTipo, createdAt: Date.now(), synced: 0 });
     setNovaOp("");
   };
 
   const apagarOperacao = async (id: number) => {
     if(!confirm("Deseja apagar? Registros antigos manterão as referências visuais, mas a operação sumirá das listas.")) return;
+    await trackDeletion("operacoes", id);
     await db.operacoes.delete(id);
   };
 
   const updateConfig = async (key: string, value: any) => {
-    await db.config.update("settings", { [key]: value });
+    const existing = await db.config.get("settings");
+    if (!existing) {
+      await db.config.put({ 
+        id: "settings", 
+        showSKU: false, 
+        useBatchTracking: false, 
+        [key]: value,
+        synced: 0 
+      } as any);
+    } else {
+      await db.config.update("settings", { [key]: value, synced: 0 });
+    }
     toast.success("Configuração atualizada");
   };
+
+
 
   const handleExport = async () => {
     const json = await exportBackup();
@@ -66,11 +85,18 @@ export default function Ajustes() {
       setSyncing(false);
       return;
     }
-    // Sincronização manual simulada — modo offline puro: apenas pinga a rede
-    setTimeout(() => {
-      toast.success("Sincronização concluída (modo local)");
+    
+    try {
+      toast.loading("Enviando alterações...", { id: "sync-toast" });
+      await pushChanges();
+      toast.loading("Baixando novidades...", { id: "sync-toast" });
+      await pullChanges();
+      toast.success("Sincronização completa!", { id: "sync-toast" });
+    } catch (e: any) {
+      toast.error("Erro no sincronismo: " + e.message, { id: "sync-toast" });
+    } finally {
       setSyncing(false);
-    }, 900);
+    }
   };
 
   const limparTudo = async () => {
@@ -83,39 +109,100 @@ export default function Ajustes() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 1024 * 500) {
-      return toast.error("Logo muito pesada. Use uma imagem de até 500kb.");
-    }
-
     const reader = new FileReader();
     reader.onload = async (ev) => {
       const base64 = ev.target?.result as string;
-      await updateConfig("companyLogo", base64);
-      toast.success("Logo atualizada com sucesso!");
+      
+      const img = new Image();
+      img.onload = () => {
+        let width = img.width;
+        let height = img.height;
+        const MAX_SIZE = 600;
+
+        // Resize if it's too large
+        if (width > MAX_SIZE || height > MAX_SIZE) {
+          if (width > height) {
+            height = Math.round((height * MAX_SIZE) / width);
+            width = MAX_SIZE;
+          } else {
+            width = Math.round((width * MAX_SIZE) / height);
+            height = MAX_SIZE;
+          }
+        }
+
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+
+        canvas.width = width;
+        canvas.height = height;
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = imageData.data;
+
+        // Remove background if top-left pixel is not already transparent
+        if (data[3] > 0) {
+          const rRef = data[0];
+          const gRef = data[1];
+          const bRef = data[2];
+          const threshold = 30; 
+
+          for (let i = 0; i < data.length; i += 4) {
+            const r = data[i];
+            const g = data[i + 1];
+            const b = data[i + 2];
+            
+            // Check if it matches the background color and it is not already transparent
+            if (data[i + 3] > 0 && Math.abs(r - rRef) < threshold && Math.abs(g - gRef) < threshold && Math.abs(b - bRef) < threshold) {
+              data[i + 3] = 0; // Make transparent
+            }
+          }
+          ctx.putImageData(imageData, 0, 0);
+        }
+
+        // Save as WebP to compress the image heavily without losing transparency
+        const processedBase64 = canvas.toDataURL("image/webp", 0.85);
+        
+        // If even after resize it's too large (very complex image), fallback to higher compression
+        if (processedBase64.length > 1024 * 500) {
+           updateConfig("companyLogo", canvas.toDataURL("image/webp", 0.5));
+        } else {
+           updateConfig("companyLogo", processedBase64);
+        }
+        
+        toast.success("Logo processada e salva com sucesso!");
+      };
+      img.src = base64;
     };
     reader.readAsDataURL(file);
   };
 
   return (
     <div>
-      <PageHeader title="Ajustes" description="Backup, sincronização e dados do app" />
+      <PageHeader title="Ajustes" description="Backup, sincronização e dados do app" tutorialId="ajustes" />
 
       <div className="grid md:grid-cols-2 gap-4">
         <Card className="card-surface p-6">
-          <div className="flex items-center gap-3 mb-3">
-            <div className="h-10 w-10 rounded-xl bg-primary-soft flex items-center justify-center">
-              <Cloud className="h-5 w-5 text-primary" />
-            </div>
-            <div>
-              <h3 className="font-semibold">Sincronizar</h3>
-              <p className="text-xs text-muted-foreground">Exige conexão com a internet</p>
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-xl bg-primary-soft flex items-center justify-center">
+                <Cloud className="h-5 w-5 text-primary" />
+              </div>
+              <div>
+                <h3 className="font-semibold flex items-center gap-1">
+                  Sincronismo Automático
+                  <HelpTooltip content="Seus dados são salvos na nuvem em tempo real sempre que houver conexão com a internet." />
+                </h3>
+                <p className="text-xs text-muted-foreground text-green-600 font-bold">Ativado e Realtime</p>
+              </div>
             </div>
           </div>
           <p className="text-sm text-muted-foreground mb-4">
-            Verifica conexão e prepara dados para envio/recebimento.
+            O sistema salva tudo automaticamente na nuvem sempre que você tem internet. O botão abaixo é apenas para verificação manual.
           </p>
-          <Button onClick={handleSync} disabled={syncing} className="w-full">
-            {syncing ? "Sincronizando…" : "Sincronizar agora"}
+          <Button variant="outline" onClick={handleSync} disabled={syncing} className="w-full">
+            {syncing ? "Verificando…" : "Verificar agora"}
           </Button>
         </Card>
 
@@ -125,7 +212,10 @@ export default function Ajustes() {
               <Database className="h-5 w-5 text-accent" />
             </div>
             <div>
-              <h3 className="font-semibold">Backup completo</h3>
+              <h3 className="font-semibold flex items-center gap-1">
+                Backup completo
+                <HelpTooltip content="Exporte um arquivo com todos os seus dados para segurança extra ou para transferir para outro dispositivo." />
+              </h3>
               <p className="text-xs text-muted-foreground">Exporte e importe 100% dos dados</p>
             </div>
           </div>
@@ -136,15 +226,10 @@ export default function Ajustes() {
             <Button variant="outline" onClick={() => fileRef.current?.click()} className="flex-1">
               <Upload className="h-4 w-4 mr-1" /> Importar
             </Button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="application/json"
-              className="hidden"
-              onChange={(e) => e.target.files?.[0] && handleImport(e.target.files[0])}
-            />
           </div>
+          <input type="file" ref={fileRef} hidden onChange={(e) => e.target.files?.[0] && handleImport(e.target.files[0])} accept=".json" />
         </Card>
+
       </div>
 
       <div className="grid md:grid-cols-2 gap-4 mt-6">
@@ -165,9 +250,55 @@ export default function Ajustes() {
               <Input 
                 id="companyName"
                 placeholder="Ex: Minha Padaria LTDA"
-                value={config?.companyName || ""}
-                onChange={(e) => updateConfig("companyName", e.target.value)}
+                value={localName ?? config?.companyName ?? ""}
+                onChange={(e) => setLocalName(e.target.value)}
+                onBlur={(e) => {
+                  if (localName !== null && localName !== config?.companyName) {
+                    updateConfig("companyName", localName);
+                  }
+                }}
               />
+            </div>
+
+            <div className="grid gap-2">
+              <Label className="flex items-center gap-2">
+                <Palette className="h-4 w-4" /> Cor Principal da Marca
+              </Label>
+              <div className="flex items-center gap-3">
+                <input 
+                  type="color" 
+                  className="h-10 w-20 rounded cursor-pointer border-2 border-muted bg-transparent"
+                  value={localColor ?? config?.brandColor ?? "#0d9488"}
+                  onChange={(e) => setLocalColor(e.target.value)}
+                  onBlur={(e) => {
+                    if (localColor && localColor !== config?.brandColor) {
+                      updateConfig("brandColor", localColor);
+                    }
+                  }}
+                />
+                <div className="flex-1">
+                  <Input 
+                    placeholder="#000000"
+                    value={localColor ?? config?.brandColor ?? "#0d9488"}
+                    onChange={(e) => setLocalColor(e.target.value)}
+                    onBlur={(e) => {
+                      if (localColor && localColor !== config?.brandColor) {
+                        updateConfig("brandColor", localColor);
+                      }
+                    }}
+                    className="font-mono"
+                  />
+                </div>
+                {config?.brandColor && (
+                  <Button variant="ghost" size="sm" onClick={() => {
+                    setLocalColor("#0d9488");
+                    updateConfig("brandColor", "#0d9488");
+                  }}>
+                    Resetar
+                  </Button>
+                )}
+              </div>
+              <p className="text-[10px] text-muted-foreground italic">Essa cor será aplicada em todos os botões, links e destaques do sistema.</p>
             </div>
 
             <div className="grid gap-2">
@@ -198,6 +329,25 @@ export default function Ajustes() {
                 </div>
               </div>
             </div>
+
+            <div className="pt-4 border-t border-dashed">
+              <Button 
+                variant="outline" 
+                size="sm" 
+                className="w-full text-[10px] font-black uppercase tracking-widest text-muted-foreground hover:text-destructive hover:bg-destructive/5 transition-all"
+                onClick={async () => {
+                  if (!confirm("Deseja resetar TODA a identidade visual (Nome, Cor e Logo) para o padrão do sistema?")) return;
+                  setLocalName("");
+                  setLocalColor("#0d9488");
+                  await updateConfig("companyName", "");
+                  await updateConfig("brandColor", "#0d9488");
+                  await updateConfig("companyLogo", null);
+                }}
+              >
+                <RotateCcw className="h-3 w-3 mr-2" />
+                Resetar Identidade para o Padrão
+              </Button>
+            </div>
           </div>
         </Card>
 
@@ -216,7 +366,10 @@ export default function Ajustes() {
             <div className="flex items-center justify-between gap-4 p-3 bg-muted/30 rounded-xl border border-border">
               <div className="flex gap-2">
                 <Tag className="h-4 w-4 text-muted-foreground mt-0.5" />
-                <Label htmlFor="sku-toggle" className="text-xs font-bold pt-0.5">Usar códigos SKU</Label>
+                <Label htmlFor="sku-toggle" className="text-xs font-bold pt-0.5 flex items-center gap-1">
+                  Usar códigos SKU
+                  <HelpTooltip content="Ativa o campo de código único (SKU) nos produtos para facilitar a organização." />
+                </Label>
               </div>
               <Switch 
                 id="sku-toggle" 
@@ -228,7 +381,10 @@ export default function Ajustes() {
             <div className="flex items-center justify-between gap-4 p-3 bg-muted/30 rounded-xl border border-border">
               <div className="flex gap-2">
                 <Layers className="h-4 w-4 text-muted-foreground mt-0.5" />
-                <Label htmlFor="lote-toggle" className="text-xs font-bold pt-0.5">Rastreamento Lotes</Label>
+                <Label htmlFor="lote-toggle" className="text-xs font-bold pt-0.5 flex items-center gap-1">
+                  Rastreamento Lotes
+                  <HelpTooltip content="Permite controlar o estoque por lotes individuais, com datas de validade e custos específicos." />
+                </Label>
               </div>
               <Switch 
                 id="lote-toggle" 
@@ -281,16 +437,10 @@ export default function Ajustes() {
         </div>
       </Card>
 
-      <Card className="card-surface p-6 mt-6 border-destructive/30">
-        <h3 className="font-semibold text-destructive mb-1">Zona de perigo</h3>
-        <p className="text-sm text-muted-foreground mb-4">
-          Apaga permanentemente todos os dados deste dispositivo.
-        </p>
-        <Button variant="destructive" onClick={limparTudo}>Apagar todos os dados</Button>
-      </Card>
+
 
       <p className="text-xs text-muted-foreground text-center mt-10">
-        Todos os dados são armazenados de forma privada no seu dispositivo (IndexedDB).
+        Os dados são armazenados na nuvem (Supabase) com sincronização automática. O armazenamento local (IndexedDB) é utilizado apenas para permitir o funcionamento offline.
       </p>
     </div>
   );
